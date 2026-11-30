@@ -101,7 +101,7 @@ metrics:
     repository: prometheuscommunity/postgres-exporter
     # A concrete tag, not appVersion: this is a second image, and Renovate's helm-values manager
     # maintains pins written here.
-    tag: "v0.20.1"
+    tag: "v0.21.1"
   # The exporter's role. Must differ from auth.username: the one-shot resets this role's
   # password, and the superuser's must never be touched. It adopts only a role it created
   # itself, and refuses an existing one of that name.
