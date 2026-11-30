@@ -97,7 +97,7 @@ metrics:
     repository: prom/mysqld-exporter
     # A concrete tag, not appVersion: this is a second image, and Renovate's
     # helm-values manager maintains pins written here.
-    tag: "v0.20.0"
+    tag: "v0.21.0"
   username: exporter
   secretName: mariadb_exporter_password
   # External overlay the exporter shares with Prometheus. Only the exporter joins
