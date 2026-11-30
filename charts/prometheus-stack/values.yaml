@@ -199,7 +199,7 @@ nodeExporter:
   enabled: true
   image:
     repository: prom/node-exporter
-    tag: "v1.12.1"
+    tag: "v1.13.1"
   # Extra node-exporter flags, appended verbatim.
   extraArgs: []
   resources:
