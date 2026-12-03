@@ -86,12 +86,14 @@ checksums="checksums-oss.txt"
 #
 # Passes curl's exit status back: 22 is an HTTP error under -f (the asset is not
 # in this release), any other non-zero means we never got there to find out.
+# --http1.1 because macOS's curl 8.7.1 reports a 404 over HTTP/2 as 56, a receive
+# error, which would read as a transport failure and stop the fallback below.
 fetch() {
   local rc try
   for try in 1 2 3; do
     [ "$try" -eq 1 ] || sleep 2
     rc=0
-    curl -fsSL "$@" || rc=$?
+    curl --http1.1 -fsSL "$@" || rc=$?
     if [ "$rc" -eq 0 ] || [ "$rc" -eq 22 ]; then break; fi
   done
   return "$rc"

@@ -37,7 +37,7 @@ checked=()
 # Deliberately simple: every floor this repo declares is a lower bound, and a
 # constraint fancy enough to defeat this should not be a chart's floor.
 floor_of() {
-  printf '%s' "$1" | sed -nE 's/.*?([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | sed -n 1p
+  printf '%s' "$1" | sed -nE 's/[^0-9]*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | sed -n 1p
 }
 
 released() {
@@ -75,7 +75,9 @@ for dir in "$ROOT"/charts/*/; do
   fi
 
   echo "── $chart: rendering with real swarmcli v$floor"
-  mapfile -t fixtures < <(find "$dir/ci" -maxdepth 1 -name '*-values.yaml' 2>/dev/null | sort)
+  # A read loop, not mapfile: macOS ships bash 3.2, which has no mapfile.
+  fixtures=()
+  while IFS= read -r vf; do fixtures+=("$vf"); done < <(find "$dir/ci" -maxdepth 1 -name '*-values.yaml' 2>/dev/null | sort)
   if [ "${#fixtures[@]}" -eq 0 ]; then
     echo "   no ci fixtures — nothing to render"
     skipped+=("$chart (no ci fixtures)")
