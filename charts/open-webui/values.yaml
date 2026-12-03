@@ -232,9 +232,12 @@ metrics:
     limits:
       memory: "256M"
 
-# Extra environment variables, merged LAST so they override what the chart sets. Open WebUI has
-# hundreds of settings (https://docs.openwebui.com/reference/env-configuration); this is the
-# way in for all of them, e.g. ENABLE_OAUTH_ROLE_MANAGEMENT, RAG_EMBEDDING_ENGINE.
+# Extra environment variables, merged LAST so they override what the chart sets in the service's
+# environment. Open WebUI has hundreds of settings
+# (https://docs.openwebui.com/reference/env-configuration); this is the way in for all of them,
+# e.g. ENABLE_OAUTH_ROLE_MANAGEMENT, RAG_EMBEDDING_ENGINE. The launch wrapper's exports win
+# over these: DATABASE_URL (database.type: postgres), REDIS_URL (an external Redis with a
+# password), S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY, OPENAI_API_KEYS and OAUTH_CLIENT_SECRET.
 extraEnv: {}
 
 # Extra scheduling constraints, always applied (independent of the persistence pin).

@@ -77,7 +77,8 @@ nothing; change them in the admin panel instead:
 Settings Open WebUI reads on every start are unaffected: the database, vector store, file
 storage and Redis, the secret key, metrics, and every `oidc.*` value. To make the environment
 win every time, set `extraEnv.ENABLE_PERSISTENT_CONFIG: "False"`. Edits made in the admin
-panel are then lost on every restart.
+panel then live in the memory of the one task that served them: they are lost on every
+restart, and with several replicas each one keeps its own.
 
 ## Persistence & node pinning
 
@@ -370,7 +371,7 @@ puts on every target. Another Prometheus needs the same relabelling of
 | `redis.host` / `.port` / `.db` | `redis_redis` / `6379` / `0` | External Redis |
 | `redis.network` | `redis-net` | External overlay the Redis is on |
 | `redis.auth.enabled` / `.secretName` | `true` / `open_webui_redis_password` | External Redis password |
-| `redis.image.repository` / `.tag` | `redis` / `8.10.1` | Image of the embedded Redis |
+| `redis.image.repository` / `.tag` | `redis` / pinned in `values.yaml` | Image of the embedded Redis |
 | `backend.enabled` / `.network` | `false` / `ollama-internal` | Join the overlay the model servers are on |
 | `ollama.baseUrls` | `[]` | Ollama URLs; empty switches Ollama off (first start only) |
 | `openai.baseUrls` | `[]` | OpenAI-compatible URLs, e.g. vLLM's `/v1`; empty switches it off (first start only) |
@@ -385,10 +386,10 @@ puts on every target. Another Prometheus needs the same relabelling of
 | `oidc.mergeAccountsByEmail` | `false` | Log an SSO user into the account with the same email |
 | `offline` | `false` | `OFFLINE_MODE`: no Hugging Face downloads, no update check |
 | `metrics.enabled` | `false` | Add the OpenTelemetry Collector |
-| `metrics.image.repository` / `.tag` | `otel/opentelemetry-collector` / `0.165.0` | Collector image |
+| `metrics.image.repository` / `.tag` | `otel/opentelemetry-collector` / pinned in `values.yaml` | Collector image |
 | `metrics.network` | `monitoring` | Overlay Prometheus scrapes on |
 | `metrics.resources.limits.memory` | `256M` | Collector memory limit |
-| `extraEnv` | `{}` | Extra environment, overriding the chart's |
+| `extraEnv` | `{}` | Extra environment, overriding the chart's, except what the launch wrapper builds from secrets (`DATABASE_URL`, `REDIS_URL` with a password, the S3 keys, `OPENAI_API_KEYS`, `OAUTH_CLIENT_SECRET`) |
 | `placement.constraints` | `[]` | Extra scheduling constraints |
 | `resources.limits.memory` / `reservations.memory` | `""` | Per-task memory limit / reservation |
 | `healthcheck.enabled` | `true` | The image's `/health` check |

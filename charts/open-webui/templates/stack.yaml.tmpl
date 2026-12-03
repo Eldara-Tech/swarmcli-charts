@@ -67,6 +67,11 @@ version: "3.9"
 {{- if $s3 }}{{ $networks = append $networks .Values.storage.s3.network }}{{- end }}
 {{- if eq $redisMode "external" }}{{ $networks = append $networks .Values.redis.network }}{{- end }}
 {{- $networks = $networks | uniq }}
+{{- /* Everything on metrics.network reaches every port of what joins it, so Open WebUI never does:
+       only the collector does. */}}
+{{- if and $metrics (has .Values.metrics.network $networks) }}
+{{-   fail (printf "metrics.network (%q) is also one of Open WebUI's own networks (exposure, backend, database, S3 or Redis): only the metrics collector may join it" .Values.metrics.network) }}
+{{- end }}
 
 {{- $secrets := list .Values.secretKey.secretName }}
 {{- if $pg }}{{ $secrets = append $secrets .Values.database.postgres.passwordSecretName }}{{- end }}
@@ -108,9 +113,12 @@ version: "3.9"
 {{- /* Open WebUI runs its Alembic migrations at start, without a lock, and concurrent runs can
        corrupt the schema. So only the task in Swarm slot 1 migrates (one replica is always
        slot 1); every other task waits until the database is at the revision its own image
-       expects, then starts without migrating. */}}
+       expects, then starts without migrating. `alembic current` imports open_webui.env, which
+       exits on an empty WEBUI_SECRET_KEY (the image sets it to "" and only start.sh reads the
+       _FILE), so the check gets the key for its own process only. Each wait prints the check's
+       last line, which names the error when the database cannot be reached. */}}
 {{- if $pg }}
-{{-   $startup = append $startup "if [ \"$$TASK_SLOT\" != 1 ]; then export ENABLE_DB_MIGRATIONS=false; until [[ \"$$(cd /app/backend/open_webui && python3 -m alembic current 2>/dev/null)\" == *'(head)'* ]]; do echo \"open-webui: waiting for the task in slot 1 to migrate the database\"; sleep 5; done; fi" }}
+{{-   $startup = append $startup (printf "if [ \"$$TASK_SLOT\" != 1 ]; then export ENABLE_DB_MIGRATIONS=false; until out=\"$$(cd /app/backend/open_webui && WEBUI_SECRET_KEY=\"$$(cat /run/secrets/%s)\" python3 -m alembic current 2>&1)\" && [[ \"$$out\" == *'(head)'* ]]; do echo \"open-webui: waiting for the task in slot 1 to migrate the database ($$(tail -n 1 <<<\"$$out\"))\"; sleep 5; done; fi" .Values.secretKey.secretName) }}
 {{- end }}
 {{- $startup = append $startup "exec bash start.sh" }}
 
@@ -398,7 +406,7 @@ networks:
   {{ . }}:
     external: true
 {{- end }}
-{{- if and $metrics (not (has .Values.metrics.network $networks)) }}
+{{- if $metrics }}
   {{ .Values.metrics.network }}:
     external: true
 {{- end }}

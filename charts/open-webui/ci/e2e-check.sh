@@ -110,9 +110,11 @@ fi
 
 if [ "$case" = "scaled" ]; then
   [ "$a" != "$b" ] || die "expected two tasks"
-  # Exactly one task ran the migrations, and it is the one in slot 1.
+  # Exactly one task ran the migrations, and it is the one in slot 1. Alembic logs each revision
+  # it applies ("Running upgrade <from> -> <to>") through its own logging config; Open WebUI's
+  # "Running migrations" is INFO on an unconfigured root logger and never shows.
   logs="$(docker service logs --no-trunc "$svc" 2>&1)"
-  migrators="$(grep -F 'Running migrations' <<<"$logs" | awk '{print $1}' | sort -u || true)"
+  migrators="$(grep -F 'Running upgrade' <<<"$logs" | awk '{print $1}' | sort -u || true)"
   [ "$(printf '%s\n' "$migrators" | grep -c . || true)" = 1 ] || die "expected one task to migrate, got: $(tr '\n' ' ' <<<"$migrators")"
   case "$migrators" in "$svc".1.*) ;; *) die "the migrating task is not slot 1: $migrators" ;; esac
   echo "  scaled: only slot 1 migrated ($migrators)"

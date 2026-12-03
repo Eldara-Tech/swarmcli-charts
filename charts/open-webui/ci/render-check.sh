@@ -115,6 +115,10 @@ case "$case" in
   postgres|scaled|scaled-external)
     [ "$(env_of TASK_SLOT)" = "{{.Task.Slot}}" ] || note "$case: TASK_SLOT is '$(env_of TASK_SLOT)', expected the Swarm template {{.Task.Slot}}"
     grep -F "$gate" <<<"$cmd" >/dev/null || note "$case: the wrapper does not keep tasks other than slot 1 from migrating"
+    # open_webui.env exits on an empty WEBUI_SECRET_KEY, which the image sets, so without the key
+    # the check never succeeds and every task but slot 1 waits forever.
+    grep -F 'WEBUI_SECRET_KEY="$$(cat /run/secrets/open_webui_secret_key)" python3 -m alembic current 2>&1' <<<"$cmd" >/dev/null \
+      || note "$case: the migration wait runs alembic without WEBUI_SECRET_KEY, so it can never see the schema"
     case "$cmd" in *"; exec bash start.sh") ;; *) note "$case: the wrapper does not end by exec-ing start.sh: $cmd" ;; esac
     ;;
   *)
@@ -170,6 +174,7 @@ refused "oidc.clientId is required" --set oidc.enabled=true --set oidc.providerU
 refused "openai.apiKey.enabled needs at least one openai.baseUrls entry" --set openai.apiKey.enabled=true
 refused "extraEnv: ENABLE_OTEL is set by the chart while metrics.enabled" --set metrics.enabled=true --set extraEnv.ENABLE_OTEL=false
 refused "persistence.volumeName is a Docker named-volume name" --set persistence.volumeName=a/b
+refused "is also one of Open WebUI's own networks" --set metrics.enabled=true --set metrics.network=traefik-public
 # The scaled fixture itself renders: the refusals above are about what is missing, not about scale.
 render -f "$chart/ci/scaled-values.yaml" >/dev/null 2>"$tmp/err" || note "the scaled fixture was refused: $(cat "$tmp/err")"
 # A password-protected external Redis WITHOUT PostgreSQL still gets the encoder its URL uses.
