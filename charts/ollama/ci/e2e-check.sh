@@ -106,6 +106,13 @@ if [ "$case" = "edge" ]; then
     --max-time 5 "http://${release}_ollama:11434/api/version" 2>/dev/null || true)"
   [ "$bypass" = "000" ] || { echo "  FAIL: ${release}_ollama answers on ${EDGE_NETWORK} (HTTP $bypass), around the gateway"; exit 1; }
   echo "  edge: ${release}_ollama is unreachable on ${EDGE_NETWORK}; only the gateway serves it"
+  # auth.keylessNetwork: a stack on that overlay reaches ollama itself, with no key.
+  via_keyless() {
+    docker run --rm --network ollama-internal "$EDGE_CURL_IMAGE" -s -o /dev/null -w '%{http_code}' \
+      --max-time 10 "http://${release}_ollama:11434/api/version" 2>/dev/null || true
+  }
+  expect 200 20 via_keyless "" || exit 1
+  echo "  edge: ${release}_ollama answers without the key on ollama-internal"
 fi
 
 exit 0

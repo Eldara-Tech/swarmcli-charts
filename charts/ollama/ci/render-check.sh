@@ -26,7 +26,10 @@ bad() { echo "  FAIL($case): $1"; afail=1; }
 case "$case" in
   auth|edge)
     [ "$(q '.services.ollama.ports // "none"')" = "none" ] || bad "ollama publishes a port; with auth only the gateway may"
-    [ "$(q '.services.ollama.networks // "none"')" = "none" ] || bad "ollama joins $(q '.services.ollama.networks | join(",")'); with auth it keeps only the stack's own network"
+    # The stack's own network only, plus the keyless overlay where the fixture opts in (edge).
+    want=""; [ "$case" = "edge" ] && want="default,ollama-internal"
+    nets="$(q '(.services.ollama.networks // []) | join(",")')"
+    [ "$nets" = "$want" ] || bad "ollama joins '$nets', want '$want'"
     [ "$(q '.services.ollama.deploy.labels // "none"')" = "none" ] || bad "ollama carries deploy labels; with auth they belong on the gateway"
     q '.services.gateway.networks[]' | grep -Fx default >/dev/null || bad "the gateway is not on the stack's default network, where ollama is"
     # Full service name: on a shared overlay a short `ollama` can resolve to another stack.
@@ -61,10 +64,19 @@ case "$case" in
   edge)
     q '.services.gateway.networks[]' | grep -Fx traefik-public >/dev/null || bad "the gateway is not on exposure.network"
     q '.services.gateway.deploy.labels[]' | grep -Fx 'traefik.enable=true' >/dev/null || bad "the Traefik labels are not on the gateway"
+    [ "$(q '.networks.ollama-internal.external')" = "true" ] || bad "the keyless overlay is not declared external"
+    # Keyless on the edge overlay would hand every routed stack the API without the key.
+    if "${SWARMCLI:?render-check needs SWARMCLI to test the refusal}" charts template r "$(dirname "$0")/.." \
+        -f "$(dirname "$0")/edge-values.yaml" --set auth.keylessNetwork.name=traefik-public >/dev/null 2>"$out.refusal"; then
+      bad "rendered with auth.keylessNetwork.name=traefik-public; it must be refused"
+    elif ! grep -F 'is exposure.network' "$out.refusal" >/dev/null; then
+      bad "auth.keylessNetwork.name=traefik-public failed, but not with the exposure.network refusal: $(cat "$out.refusal")"
+    fi
+    rm -f "$out.refusal"
     ;;
 esac
 [ "$afail" -eq 0 ] || exit 1
-case "$case" in auth|edge) echo "  $case: the gateway fronts every exposure; ollama has no port, label or shared network" ;; esac
+case "$case" in auth|edge) echo "  $case: the gateway fronts every exposure; ollama has no port, label or edge network" ;; esac
 
 [ "$case" = "gpu" ] || exit 0   # only the gpu fixture carries a GPU reservation
 

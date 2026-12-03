@@ -75,6 +75,13 @@ the same placement constraints. Ollama itself keeps only the stack's internal ne
 nothing on the swarm's networks reaches it without the key — in-swarm clients included, which
 dial `http://<release>_gateway:11434` instead of `ollama:11434`.
 
+To keep a keyless path for trusted in-swarm clients such as Open WebUI, set
+`auth.keylessNetwork.enabled: true`. Ollama itself then also joins that overlay
+(`ollama-internal` by default; swarmcli creates it if missing). Stacks that join it dial
+`http://<release>_ollama:11434` without the key, while the published port and the Traefik route
+still require it. Everything on that network skips the key, so the render refuses
+`exposure.network` as its name.
+
 ```bash
 curl -H "Authorization: Bearer $KEY" https://ollama.example.com/api/tags
 ```
@@ -166,6 +173,8 @@ default) renders no sidecar.
 | `auth.enabled` | `false` | Put the API-key gateway in front of Ollama (see Protecting the API) |
 | `auth.secretName` | `ollama_api_key` | External Swarm secret holding the key |
 | `auth.image` | pinned in values.yaml | Gateway image (Caddy). Kept fresh by Renovate. |
+| `auth.keylessNetwork.enabled` | `false` | Also attach Ollama to a keyless overlay for trusted in-swarm clients |
+| `auth.keylessNetwork.name` | `ollama-internal` | That overlay (created if missing; must not be `exposure.network`) |
 | `ingress.host` | `ollama.example.com` | Host for the Traefik router (proxied modes) |
 | `ingress.tls` | `true` | Terminate TLS at the edge (traefik mode) |
 | `traefik.certResolver` | `le` | Traefik cert resolver |

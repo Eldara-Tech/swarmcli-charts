@@ -77,6 +77,14 @@ auth:
   secretName: ollama_api_key
   # Image for the gateway. Kept fresh by Renovate.
   image: caddy:2.11.9-alpine
+  # Keyless in-swarm access (opt-in, only with auth.enabled). enabled:true also attaches Ollama
+  # itself to this dedicated overlay (swarmcli creates it if missing), so stacks that join it —
+  # an Open WebUI, say — dial <release>_ollama:<service.port> without the key, while the
+  # published port and the Traefik route still require it. Everything on this network skips
+  # the key, so keep it to trusted stacks; the render refuses exposure.network here.
+  keylessNetwork:
+    enabled: false
+    name: ollama-internal
 
 # Public-facing address for proxied modes. host drives the Traefik Host() rule; tls selects
 # the public scheme (https/http). Unused in published mode.

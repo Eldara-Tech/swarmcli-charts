@@ -3,7 +3,8 @@
 # rendered strings. ci/e2e-setup.sh stands up the in-repo traefik chart via
 # scripts/e2e-edge/traefik-edge.sh and creates the key secret; ci/e2e-check.sh curls the edge
 # with a matching Host header and asserts 401 from /api/version without the key, 200 with it,
-# a 404 for an unknown host, and that ollama itself is not reachable on traefik-public.
+# a 404 for an unknown host, that ollama itself is not reachable on traefik-public, and that
+# it answers without the key on the keyless overlay (auth.keylessNetwork).
 #
 # tls:false so the http-entrypoint router forwards straight to the gateway instead of emitting
 # the https-redirect middleware (there is no ACME/HTTPS router in CI). Ephemeral to keep it
@@ -18,3 +19,5 @@ persistence:
   enabled: false
 auth:
   enabled: true
+  keylessNetwork:
+    enabled: true

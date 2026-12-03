@@ -3,6 +3,10 @@
 {{- if and .Values.persistence.enabled (not .Values.persistence.volumePath) (contains "/" .Values.persistence.volumeName) -}}
 {{- fail "persistence.volumeName is a Docker named-volume name and cannot contain '/'. To store models under a host directory, set persistence.volumePath instead." -}}
 {{- end -}}
+{{- $keyless := .Values.auth.keylessNetwork -}}
+{{- if and .Values.auth.enabled $keyless.enabled (eq $keyless.name .Values.exposure.network) -}}
+{{- fail (printf "auth.keylessNetwork.name %q is exposure.network: every service on it reaches Ollama without the key, and the edge proxy shares that overlay with every stack it routes. Give the keyless network a name of its own." $keyless.name) -}}
+{{- end -}}
 
 {{- /* The published port and the deploy labels belong to whichever service faces callers:
        ollama itself, or the gateway when auth.enabled. */ -}}
@@ -52,6 +56,14 @@ version: "3.9"
        a shared network reaches it without the key. */}}
 {{- $auth := .Values.auth.enabled }}
 {{- $ollamaNets := ternary (list) $nets $auth }}
+{{- $extNets := $nets }}
+{{- /* auth.keylessNetwork: Ollama itself also joins that overlay, so stacks on it skip the key.
+       Listing any network takes a service off the stack default unless it is listed too, and
+       the stack default is where the gateway reaches Ollama. */}}
+{{- if and $auth $keyless.enabled }}
+{{-   $ollamaNets = list "default" $keyless.name }}
+{{-   $extNets = append $nets $keyless.name }}
+{{- end }}
 {{- $front := dict "Values" .Values "router" $router "mode" $mode }}
 
 services:
@@ -253,10 +265,10 @@ secrets:
     external: true
 {{- end }}
 
-{{- if $nets }}
+{{- if $extNets }}
 
 networks:
-{{- range $nets }}
+{{- range $extNets }}
   {{ . }}:
     external: true
 {{- end }}
