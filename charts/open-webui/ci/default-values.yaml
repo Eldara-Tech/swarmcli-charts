@@ -1,0 +1,1 @@
+# Default render case: SQLite on the node-pinned volume, Traefik exposure, no backends.

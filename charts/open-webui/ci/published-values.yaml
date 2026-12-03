@@ -1,0 +1,7 @@
+# Direct publish on the routing mesh, plain HTTP. WEBUI_URL becomes http://localhost:3000.
+exposure:
+  mode: published
+ingress:
+  host: localhost
+persistence:
+  enabled: false

@@ -1,0 +1,10 @@
+# An Ollama backend on its own overlay: ci/e2e-setup.sh stands up a mock Ollama there, and
+# ci/e2e-check.sh asserts Open WebUI lists the mock's model.
+persistence:
+  enabled: false
+backend:
+  enabled: true
+  network: owui-e2e-backend
+ollama:
+  baseUrls:
+    - http://owui-e2e-mock-ollama:11434

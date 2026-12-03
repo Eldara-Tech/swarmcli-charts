@@ -1,0 +1,8 @@
+# External PostgreSQL. ci/e2e-setup.sh stands up owui-e2e-postgres on postgres-net with a
+# password full of URL delimiters (@ / : #), which the launch wrapper must percent-encode.
+persistence:
+  enabled: false
+database:
+  type: postgres
+  postgres:
+    host: owui-e2e-postgres

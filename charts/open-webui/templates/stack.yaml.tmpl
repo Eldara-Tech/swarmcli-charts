@@ -1,0 +1,409 @@
+{{- $replicas := .Values.replicas | int -}}
+{{- $scaled := gt $replicas 1 -}}
+{{- $pg := eq .Values.database.type "postgres" -}}
+{{- $pgvector := eq .Values.vectorDb.type "pgvector" -}}
+{{- $s3 := eq .Values.storage.provider "s3" -}}
+{{- $redisMode := .Values.redis.mode -}}
+{{- $redisAuth := and (eq $redisMode "external") .Values.redis.auth.enabled -}}
+{{- $metrics := .Values.metrics.enabled -}}
+{{- if and .Values.persistence.enabled (not .Values.persistence.volumePath) (contains "/" .Values.persistence.volumeName) -}}
+{{- fail "persistence.volumeName is a Docker named-volume name and cannot contain '/'. To store data under a host directory, set persistence.volumePath instead." -}}
+{{- end -}}
+{{- if and $pgvector (not $pg) -}}
+{{- fail "vectorDb.type: pgvector stores its tables in the main database, so it needs database.type: postgres" -}}
+{{- end -}}
+{{- /* Every replica must share every piece of state, or users see different data depending on
+       which task answers: one database, one vector store, one file store, and Redis for the
+       websockets and task state. A node-local volume can be shared by none of them. */ -}}
+{{- if $scaled -}}
+{{-   $missing := list -}}
+{{-   if not $pg }}{{ $missing = append $missing "database.type: postgres" }}{{ end -}}
+{{-   if not $pgvector }}{{ $missing = append $missing "vectorDb.type: pgvector" }}{{ end -}}
+{{-   if not $s3 }}{{ $missing = append $missing "storage.provider: s3" }}{{ end -}}
+{{-   if eq $redisMode "none" }}{{ $missing = append $missing "redis.mode: embedded or external" }}{{ end -}}
+{{-   if .Values.persistence.enabled }}{{ $missing = append $missing "persistence.enabled: false" }}{{ end -}}
+{{-   if $missing -}}
+{{-     fail (printf "replicas: %d needs every replica to share its state, so also set: %s" $replicas (join ", " $missing)) -}}
+{{-   end -}}
+{{- end -}}
+{{- if and .Values.oidc.enabled (not .Values.oidc.providerUrl) -}}
+{{- fail "oidc.providerUrl is required when oidc.enabled=true: the provider's discovery document, e.g. https://keycloak.example.com/realms/main/.well-known/openid-configuration" -}}
+{{- end -}}
+{{- if and .Values.oidc.enabled (not .Values.oidc.clientId) -}}
+{{- fail "oidc.clientId is required when oidc.enabled=true" -}}
+{{- end -}}
+{{- if and .Values.openai.apiKey.enabled (not .Values.openai.baseUrls) -}}
+{{- fail "openai.apiKey.enabled needs at least one openai.baseUrls entry to use the key for" -}}
+{{- end -}}
+{{- /* While metrics are on, the collector and the alerts rely on these exactly as set below. */ -}}
+{{- if $metrics -}}
+{{-   range $k, $v := .Values.extraEnv -}}
+{{-     if has $k (list "ENABLE_OTEL" "ENABLE_OTEL_METRICS" "OTEL_METRICS_OTLP_SPAN_EXPORTER" "OTEL_METRICS_EXPORTER_OTLP_ENDPOINT" "OTEL_RESOURCE_ATTRIBUTES") -}}
+{{-       fail (printf "extraEnv: %s is set by the chart while metrics.enabled: Open WebUI pushes its metrics to the chart's collector" $k) -}}
+{{-     end -}}
+{{-   end -}}
+{{- end -}}
+version: "3.9"
+
+{{- $mode := .Values.exposure.mode }}
+{{- $proxied := or (eq $mode "traefik") (eq $mode "none") }}
+{{- $router := .Values.traefik.routerName | default .Release.Name }}
+{{- /* WEBUI_URL is the URL users reach. Published mode serves plain HTTP on publish.port, so the
+       scheme is http there and the port is part of it unless it is 80. */}}
+{{- $publicTLS := and $proxied .Values.ingress.tls }}
+{{- $authority := .Values.ingress.host }}
+{{- if and (eq $mode "published") (ne (.Values.publish.port | int) 80) }}
+{{-   $authority = printf "%s:%d" .Values.ingress.host (.Values.publish.port | int) }}
+{{- end }}
+{{- $webuiUrl := .Values.webuiUrl | default (printf "%s://%s" (ternary "https" "http" $publicTLS) $authority) }}
+{{- /* The stack's own overlay: the embedded Redis and the metrics collector are reachable only
+       from this stack, by their service names. */}}
+{{- $internal := or (eq $redisMode "embedded") $metrics }}
+
+{{- $networks := list }}
+{{- if $proxied }}{{ $networks = append $networks .Values.exposure.network }}{{- end }}
+{{- if .Values.backend.enabled }}{{ $networks = append $networks .Values.backend.network }}{{- end }}
+{{- if $pg }}{{ $networks = append $networks .Values.database.postgres.network }}{{- end }}
+{{- if $s3 }}{{ $networks = append $networks .Values.storage.s3.network }}{{- end }}
+{{- if eq $redisMode "external" }}{{ $networks = append $networks .Values.redis.network }}{{- end }}
+{{- $networks = $networks | uniq }}
+
+{{- $secrets := list .Values.secretKey.secretName }}
+{{- if $pg }}{{ $secrets = append $secrets .Values.database.postgres.passwordSecretName }}{{- end }}
+{{- if $s3 }}{{ $secrets = append $secrets .Values.storage.s3.accessKeyIdSecretName }}{{ $secrets = append $secrets .Values.storage.s3.secretAccessKeySecretName }}{{- end }}
+{{- if $redisAuth }}{{ $secrets = append $secrets .Values.redis.auth.secretName }}{{- end }}
+{{- if .Values.openai.apiKey.enabled }}{{ $secrets = append $secrets .Values.openai.apiKey.secretName }}{{- end }}
+{{- if .Values.oidc.enabled }}{{ $secrets = append $secrets .Values.oidc.clientSecretSecretName }}{{- end }}
+{{- $secrets = $secrets | uniq }}
+
+{{- /* Launch wrapper. Open WebUI reads only WEBUI_SECRET_KEY from a file (start.sh), so every
+       other credential is read here from its mounted secret and exported, then the image's own
+       start.sh runs. `$$` escapes a `$` for compose, so the plaintext never lands in the compose
+       file or `docker inspect`. Passwords that go into a URL are percent-encoded first: a raw
+       `@`, `/` or `#` would split the URL in the wrong place. */}}
+{{- $startup := list }}
+{{- if or $pg $redisAuth }}
+{{-   $startup = append $startup "urlenc() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(open(sys.argv[1]).read().rstrip(chr(10)), safe=str()))' \"$$1\"; }" }}
+{{- end }}
+{{- if $pg }}
+{{-   $p := .Values.database.postgres }}
+{{-   $startup = append $startup (printf "export DATABASE_URL=\"postgresql://%s:$$(urlenc /run/secrets/%s)@%s:%d/%s?sslmode=%s\"" $p.username $p.passwordSecretName $p.host ($p.port | int) $p.name $p.sslMode) }}
+{{- end }}
+{{- if $redisAuth }}
+{{-   $startup = append $startup (printf "export REDIS_URL=\"redis://:$$(urlenc /run/secrets/%s)@%s:%d/%d\"" .Values.redis.auth.secretName .Values.redis.host (.Values.redis.port | int) (.Values.redis.db | int)) }}
+{{- end }}
+{{- if $s3 }}
+{{-   $startup = append $startup (printf "export S3_ACCESS_KEY_ID=\"$$(cat /run/secrets/%s)\"" .Values.storage.s3.accessKeyIdSecretName) }}
+{{-   $startup = append $startup (printf "export S3_SECRET_ACCESS_KEY=\"$$(cat /run/secrets/%s)\"" .Values.storage.s3.secretAccessKeySecretName) }}
+{{- end }}
+{{- if .Values.openai.apiKey.enabled }}
+{{- /* Open WebUI pairs OPENAI_API_KEYS with OPENAI_API_BASE_URLS by position. */}}
+{{-   $keys := list }}
+{{-   range .Values.openai.baseUrls }}{{ $keys = append $keys "$$k" }}{{ end }}
+{{-   $startup = append $startup (printf "k=\"$$(cat /run/secrets/%s)\"; export OPENAI_API_KEYS=\"%s\"; unset k" .Values.openai.apiKey.secretName (join ";" $keys)) }}
+{{- end }}
+{{- if .Values.oidc.enabled }}
+{{-   $startup = append $startup (printf "export OAUTH_CLIENT_SECRET=\"$$(cat /run/secrets/%s)\"" .Values.oidc.clientSecretSecretName) }}
+{{- end }}
+{{- /* Open WebUI runs its Alembic migrations at start, without a lock, and concurrent runs can
+       corrupt the schema. So only the task in Swarm slot 1 migrates (one replica is always
+       slot 1); every other task waits until the database is at the revision its own image
+       expects, then starts without migrating. */}}
+{{- if $pg }}
+{{-   $startup = append $startup "if [ \"$$TASK_SLOT\" != 1 ]; then export ENABLE_DB_MIGRATIONS=false; until [[ \"$$(cd /app/backend/open_webui && python3 -m alembic current 2>/dev/null)\" == *'(head)'* ]]; do echo \"open-webui: waiting for the task in slot 1 to migrate the database\"; sleep 5; done; fi" }}
+{{- end }}
+{{- $startup = append $startup "exec bash start.sh" }}
+
+{{- /* Environment as a dict so extraEnv OVERRIDES a chart-managed key instead of emitting a
+       duplicate mapping key. */}}
+{{- $env := dict
+      "PORT" (.Values.service.port | int)
+      "WEBUI_SECRET_KEY_FILE" (printf "/run/secrets/%s" .Values.secretKey.secretName)
+      "WEBUI_URL" $webuiUrl
+      "OFFLINE_MODE" (ternary "true" "false" .Values.offline)
+      "VECTOR_DB" .Values.vectorDb.type
+      "STORAGE_PROVIDER" .Values.storage.provider
+      "ENABLE_OLLAMA_API" (ternary "true" "false" (not (empty .Values.ollama.baseUrls)))
+      "ENABLE_OPENAI_API" (ternary "true" "false" (not (empty .Values.openai.baseUrls)))
+}}
+{{- with .Values.ollama.baseUrls }}
+{{-   $env = mergeOverwrite $env (dict "OLLAMA_BASE_URLS" (join ";" .)) }}
+{{- end }}
+{{- with .Values.openai.baseUrls }}
+{{-   $env = mergeOverwrite $env (dict "OPENAI_API_BASE_URLS" (join ";" .)) }}
+{{- end }}
+{{- if $s3 }}
+{{-   $env = mergeOverwrite $env (dict
+        "S3_ENDPOINT_URL" .Values.storage.s3.endpointUrl
+        "S3_BUCKET_NAME" .Values.storage.s3.bucket
+        "S3_REGION_NAME" .Values.storage.s3.region
+) }}
+{{-   if ne .Values.storage.s3.addressingStyle "auto" }}
+{{-     $env = mergeOverwrite $env (dict "S3_ADDRESSING_STYLE" .Values.storage.s3.addressingStyle) }}
+{{-   end }}
+{{-   with .Values.storage.s3.keyPrefix }}
+{{-     $env = mergeOverwrite $env (dict "S3_KEY_PREFIX" .) }}
+{{-   end }}
+{{- end }}
+{{- /* REDIS_URL alone does not move the websockets to Redis: WEBSOCKET_MANAGER does. */}}
+{{- if ne $redisMode "none" }}
+{{-   $env = mergeOverwrite $env (dict "WEBSOCKET_MANAGER" "redis") }}
+{{- end }}
+{{- if eq $redisMode "embedded" }}
+{{-   $env = mergeOverwrite $env (dict "REDIS_URL" "redis://redis:6379/0") }}
+{{- else if and (eq $redisMode "external") (not $redisAuth) }}
+{{-   $env = mergeOverwrite $env (dict "REDIS_URL" (printf "redis://%s:%d/%d" .Values.redis.host (.Values.redis.port | int) (.Values.redis.db | int))) }}
+{{- end }}
+{{- if $pg }}
+{{-   $env = mergeOverwrite $env (dict "TASK_SLOT" "{{.Task.Slot}}") }}
+{{- end }}
+{{- if .Values.oidc.enabled }}
+{{-   $env = mergeOverwrite $env (dict
+        "OPENID_PROVIDER_URL" .Values.oidc.providerUrl
+        "OAUTH_CLIENT_ID" .Values.oidc.clientId
+        "OAUTH_PROVIDER_NAME" .Values.oidc.providerName
+        "OAUTH_SCOPES" .Values.oidc.scopes
+        "ENABLE_OAUTH_SIGNUP" (ternary "true" "false" .Values.oidc.signup)
+        "OAUTH_MERGE_ACCOUNTS_BY_EMAIL" (ternary "true" "false" .Values.oidc.mergeAccountsByEmail)
+) }}
+{{- end }}
+{{- /* Metrics only: traces and logs stay off. OTLP/HTTP, so the endpoint carries its path. Each
+       task reports its slot as service.instance.id, without which the collector would merge
+       every replica's counters into one series. */}}
+{{- if $metrics }}
+{{-   $env = mergeOverwrite $env (dict
+        "ENABLE_OTEL" "true"
+        "ENABLE_OTEL_METRICS" "true"
+        "OTEL_METRICS_OTLP_SPAN_EXPORTER" "http"
+        "OTEL_METRICS_EXPORTER_OTLP_ENDPOINT" "http://open-webui-metrics:4318/v1/metrics"
+        "OTEL_RESOURCE_ATTRIBUTES" "service.instance.id={{.Task.Slot}}"
+) }}
+{{- end }}
+{{- $env = mergeOverwrite $env .Values.extraEnv }}
+
+services:
+  open-webui:
+    image: {{ .Values.image.repository }}:{{ if .Values.image.tag }}{{ .Values.image.tag }}{{ else }}{{ .Chart.AppVersion }}{{ end }}
+{{- if or $networks $internal }}
+    networks:
+{{- range $networks }}
+      - {{ . }}
+{{- end }}
+{{- if $internal }}
+      - internal
+{{- end }}
+{{- end }}
+{{- if eq $mode "published" }}
+    ports:
+      - target: {{ .Values.service.port }}
+        published: {{ .Values.publish.port }}
+        protocol: tcp
+        mode: {{ .Values.publish.mode }}
+{{- end }}
+{{- if .Values.persistence.enabled }}
+    volumes:
+      - {{ .Values.persistence.volumePath | default .Values.persistence.volumeName }}:/app/backend/data
+{{- end }}
+    secrets:
+{{- range $secrets }}
+      - {{ . }}
+{{- end }}
+    environment:
+{{- range $key, $val := $env }}
+      {{ $key }}: {{ $val | quote }}
+{{- end }}
+    command:
+      - bash
+      - -c
+      - {{ join "; " $startup | quote }}
+{{- if .Values.healthcheck.enabled }}
+    {{- /* The image's own probe, at the chart's timings. */}}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - curl --silent --fail http://localhost:{{ .Values.service.port }}/health | jq -ne 'input.status == true' || exit 1
+      interval: {{ .Values.healthcheck.interval }}
+      timeout: {{ .Values.healthcheck.timeout }}
+      retries: {{ .Values.healthcheck.retries }}
+      start_period: {{ .Values.healthcheck.startPeriod }}
+{{- else }}
+    {{- /* The image bakes a HEALTHCHECK, so leaving the block out would not turn it off. */}}
+    healthcheck:
+      disable: true
+{{- end }}
+    deploy:
+      replicas: {{ $replicas }}
+      {{- /* Every task is replaced at once, old ones stopped first: Open WebUI must never run
+             two versions against one database, and a rolling update would. */}}
+      update_config:
+        parallelism: 0
+        order: stop-first
+{{- if .Values.healthcheck.enabled }}
+        monitor: {{ .Values.healthcheck.monitor }}
+{{- end }}
+{{- $constraints := list }}
+{{- if and .Values.persistence.enabled .Values.persistence.nodeLabel }}
+{{-   $constraints = append $constraints (printf "node.labels.%s == true" .Values.persistence.nodeLabel) }}
+{{- end }}
+{{- range .Values.placement.constraints }}
+{{-   $constraints = append $constraints . }}
+{{- end }}
+{{- if $constraints }}
+      placement:
+        constraints:
+{{- range $constraints }}
+          - {{ . }}
+{{- end }}
+{{- end }}
+{{- if or .Values.resources.limits.memory .Values.resources.reservations.memory }}
+      resources:
+{{- with .Values.resources.limits.memory }}
+        limits:
+          memory: {{ . | quote }}
+{{- end }}
+{{- with .Values.resources.reservations.memory }}
+        reservations:
+          memory: {{ . | quote }}
+{{- end }}
+{{- end }}
+      restart_policy:
+        condition: any
+{{- if or (eq $mode "traefik") .Values.labels }}
+      labels:
+{{- if eq $mode "traefik" }}
+        - "traefik.enable=true"
+        - "traefik.swarm.network={{ .Values.exposure.network }}"
+        - "traefik.constraint-label={{ .Values.traefik.constraintLabel }}"
+        - "traefik.http.routers.{{ $router }}-http.rule=Host(`{{ .Values.ingress.host }}`)"
+        - "traefik.http.routers.{{ $router }}-http.entrypoints={{ .Values.traefik.entrypoints.http }}"
+{{- if .Values.ingress.tls }}
+        - "traefik.http.routers.{{ $router }}-http.middlewares={{ .Values.traefik.redirectMiddleware }}"
+        - "traefik.http.routers.{{ $router }}-https.rule=Host(`{{ .Values.ingress.host }}`)"
+        - "traefik.http.routers.{{ $router }}-https.entrypoints={{ .Values.traefik.entrypoints.https }}"
+        - "traefik.http.routers.{{ $router }}-https.tls=true"
+        - "traefik.http.routers.{{ $router }}-https.tls.certresolver={{ .Values.traefik.certResolver }}"
+{{- end }}
+        - "traefik.http.services.{{ $router }}.loadbalancer.server.port={{ .Values.service.port }}"
+{{- end }}
+{{- range $key, $val := .Values.labels }}
+        - "{{ $key }}={{ $val }}"
+{{- end }}
+{{- end }}
+
+{{- if eq $redisMode "embedded" }}
+
+  {{- /* The Redis this chart runs itself (redis.mode: embedded): EPHEMERAL, as in the superset
+         chart. Nothing is saved (--save "", no AOF), no volume, no pin, no password: the
+         stack's internal overlay is not attachable, so only this stack reaches it. */}}
+  redis:
+    image: {{ .Values.redis.image.repository }}:{{ .Values.redis.image.tag }}
+    networks:
+      - internal
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - redis-cli ping | grep -q PONG
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    deploy:
+      replicas: 1
+      update_config:
+        monitor: 90s
+{{- if .Values.placement.constraints }}
+      placement:
+        constraints:
+{{- range .Values.placement.constraints }}
+          - {{ . }}
+{{- end }}
+{{- end }}
+      restart_policy:
+        condition: any
+{{- end }}
+
+{{- if $metrics }}
+
+  # An OpenTelemetry Collector: every Open WebUI task pushes OTLP/HTTP to it on the internal
+  # overlay (port 4318), and Prometheus scrapes the same metrics from it on metrics.network
+  # (port 8889). Open WebUI itself never joins metrics.network. The image has no shell, so
+  # there is no healthcheck; a collector that stops answering is prometheus-stack's
+  # TargetDown. Anything on either network can push to it unauthenticated, so the
+  # memory_limiter, first in the pipeline, refuses pushes from 150 MiB (limit_mib -
+  # spike_limit_mib) and forces a GC at 200 MiB, below the service's memory limit.
+  open-webui-metrics:
+    image: {{ .Values.metrics.image.repository }}:{{ .Values.metrics.image.tag }}
+    command:
+      - --config=env:COLLECTOR_CONFIG
+    environment:
+      COLLECTOR_CONFIG: |
+        receivers:
+          otlp:
+            protocols:
+              http:
+                endpoint: 0.0.0.0:4318
+        processors:
+          memory_limiter:
+            check_interval: 1s
+            limit_mib: 200
+            spike_limit_mib: 50
+        exporters:
+          prometheus:
+            endpoint: 0.0.0.0:8889
+        service:
+          pipelines:
+            metrics:
+              receivers: [otlp]
+              processors: [memory_limiter]
+              exporters: [prometheus]
+    networks:
+      - internal
+      - {{ .Values.metrics.network }}
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          memory: {{ .Values.metrics.resources.limits.memory | quote }}
+      restart_policy:
+        condition: any
+      # Exactly the two discovery labels: every deploy label of a service that opts in is
+      # readable through Prometheus's targets API.
+      labels:
+        - "prometheus.io/scrape=true"
+        - "prometheus.io/port=8889"
+{{- end }}
+
+{{- if and .Values.persistence.enabled (not .Values.persistence.volumePath) }}
+
+volumes:
+  {{ .Values.persistence.volumeName }}: {}
+{{- end }}
+
+secrets:
+{{- range $secrets }}
+  {{ . }}:
+    external: true
+{{- end }}
+
+{{- if or $networks $internal $metrics }}
+
+networks:
+{{- range $networks }}
+  {{ . }}:
+    external: true
+{{- end }}
+{{- if and $metrics (not (has .Values.metrics.network $networks)) }}
+  {{ .Values.metrics.network }}:
+    external: true
+{{- end }}
+{{- if $internal }}
+  internal:
+    driver: overlay
+{{- end }}
+{{- end }}

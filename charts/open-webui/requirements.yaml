@@ -1,0 +1,55 @@
+# External resources this chart needs. Authoritative: every external network/secret the
+# rendered stack references must be listed here (swarmcli pre-flights it; CI enforces it via
+# scripts/requirements-check.sh). swarmcli renders this file with the release's values, so the
+# templated names track any override.
+#
+# Plain YAML with substitution only. Every entry is declared unconditionally: one a given
+# configuration does not use is never referenced by the manifest, and an unreferenced
+# declaration is inert. The stack's own internal overlay is not external, so it is not here.
+networks:
+  - name: "{{ .Values.exposure.network }}"
+    driver: overlay
+    attachable: true
+    autoCreate: false
+    description: "Ingress overlay for the traefik/none exposure modes; provided by the edge proxy stack/operator"
+  - name: "{{ .Values.backend.network }}"
+    driver: overlay
+    attachable: true
+    autoCreate: false
+    description: "backend.enabled only - overlay the inference backends (Ollama, vLLM) are reachable on, e.g. the ollama chart's auth.keylessNetwork"
+  - name: "{{ .Values.database.postgres.network }}"
+    driver: overlay
+    attachable: true
+    autoCreate: false
+    description: "database.type=postgres only - overlay the PostgreSQL service is reachable on"
+  - name: "{{ .Values.storage.s3.network }}"
+    driver: overlay
+    attachable: true
+    autoCreate: false
+    description: "storage.provider=s3 only - overlay the S3 endpoint is reachable on, e.g. the rustfs chart's network.name"
+  - name: "{{ .Values.redis.network }}"
+    driver: overlay
+    attachable: true
+    autoCreate: false
+    description: "redis.mode=external only - overlay the Redis service is reachable on"
+  - name: "{{ .Values.metrics.network }}"
+    driver: overlay
+    attachable: true
+    autoCreate: true
+    description: "metrics.enabled only - overlay Prometheus scrapes the metrics collector on (the prometheus-stack chart's network)"
+secrets:
+  - name: "{{ .Values.secretKey.secretName }}"
+    description: "WEBUI_SECRET_KEY, which signs every session. Pre-create: openssl rand -base64 32 | tr -d '\\n' | docker secret create open_webui_secret_key -"
+  - name: "{{ .Values.database.postgres.passwordSecretName }}"
+    description: "database.type=postgres only - password for database.postgres.username"
+  - name: "{{ .Values.storage.s3.accessKeyIdSecretName }}"
+    description: "storage.provider=s3 only - S3 access key id"
+  - name: "{{ .Values.storage.s3.secretAccessKeySecretName }}"
+    description: "storage.provider=s3 only - S3 secret access key"
+  - name: "{{ .Values.redis.auth.secretName }}"
+    description: "redis.mode=external with redis.auth.enabled only - Redis password"
+  - name: "{{ .Values.openai.apiKey.secretName }}"
+    description: "openai.apiKey.enabled only - API key for the OpenAI-compatible servers"
+  - name: "{{ .Values.oidc.clientSecretSecretName }}"
+    description: "oidc.enabled only - OpenID Connect client secret"
+configs: []

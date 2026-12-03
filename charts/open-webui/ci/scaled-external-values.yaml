@@ -1,0 +1,26 @@
+# Render-only (ci/e2e-render-only): the scaled shape against an external, password-protected
+# Redis, AWS-style S3 addressing, two vLLM servers sharing one API key, and a backend overlay.
+replicas: 3
+persistence:
+  enabled: false
+database:
+  type: postgres
+vectorDb:
+  type: pgvector
+storage:
+  provider: s3
+  s3:
+    endpointUrl: https://s3.eu-central-1.amazonaws.com
+    region: eu-central-1
+    addressingStyle: auto
+    keyPrefix: open-webui
+redis:
+  mode: external
+backend:
+  enabled: true
+openai:
+  baseUrls:
+    - http://vllm-a:8000/v1
+    - http://vllm-b:8000/v1
+  apiKey:
+    enabled: true
