@@ -48,8 +48,8 @@ version: "3.9"
 {{- $nets := list }}
 {{- if $proxied }}{{ $nets = append $nets .Values.exposure.network }}{{- end }}
 {{- /* auth.enabled puts the gateway in front: it takes the published port, the Traefik labels
-       and exposure.network, and Ollama keeps only the stack's internal network, so nothing
-       reaches it without the key. */}}
+       and exposure.network, and Ollama keeps only the stack's internal network, so nothing on
+       a shared network reaches it without the key. */}}
 {{- $auth := .Values.auth.enabled }}
 {{- $ollamaNets := ternary (list) $nets $auth }}
 {{- $front := dict "Values" .Values "router" $router "mode" $mode }}
@@ -190,10 +190,12 @@ services:
         target: api_key
     deploy:
       replicas: 1
-{{- with .Values.placement.constraints }}
+{{- /* Ollama's own constraints, data-node pin included: the gateway runs beside it, so a
+       publish.mode host port stays on the node it was always on. */}}
+{{- if $constraints }}
       placement:
         constraints:
-{{- range . }}
+{{- range $constraints }}
           - {{ . }}
 {{- end }}
 {{- end }}

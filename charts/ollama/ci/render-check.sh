@@ -50,10 +50,13 @@ case "$case" in
     [ "$(q '.services.gateway.ports[0] | "\(.published)->\(.target)"')" = "11434->11434" ] \
       || bad "the gateway does not publish 11434 -> 11434"
     q '.services.gateway.deploy.labels[]' | grep -Fx 'e2e.fixture=auth' >/dev/null || bad "the extra labels did not follow the gateway"
-    for s in gateway ollama; do
-      q ".services.$s.deploy.placement.constraints[]" | grep -Fx 'node.role == manager' >/dev/null \
-        || bad "placement.constraints are not applied to $s"
-    done
+    q '.services.ollama.deploy.placement.constraints[]' | grep -Fx 'node.labels.ollama-data == true' >/dev/null \
+      || bad "the fixture no longer renders the persistence pin it exists to check"
+    q '.services.ollama.deploy.placement.constraints[]' | grep -Fx 'node.role == manager' >/dev/null \
+      || bad "placement.constraints are not applied to ollama"
+    # The gateway runs beside ollama, so a host-mode port stays on the data node.
+    [ "$(q '.services.gateway.deploy.placement.constraints')" = "$(q '.services.ollama.deploy.placement.constraints')" ] \
+      || bad "the gateway's constraints differ from ollama's: $(q '.services.gateway.deploy.placement.constraints | join(", ")')"
     ;;
   edge)
     q '.services.gateway.networks[]' | grep -Fx traefik-public >/dev/null || bad "the gateway is not on exposure.network"

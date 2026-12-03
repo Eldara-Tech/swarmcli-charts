@@ -40,7 +40,7 @@ Ollama has **no built-in authentication** — see [Protecting the API](#protecti
 for the opt-in API key. Choose how it is reached with `exposure.mode`:
 
 - **`published`** (default) — publishes `publish.port` (11434) directly on the swarm. Reach it
-  at `http://<node>:11434`. Only do this on a trusted network, or with `auth.enabled`.
+  at `http://<node>:11434`. Only do this on a trusted network.
 - **`traefik`** — Traefik deploy labels on `exposure.network`, TLS at the edge, routed for
   `ingress.host`. The `traefik.*` defaults match the [traefik](../traefik) chart in this repo
   (entrypoints `http`/`https`, cert resolver `le`, constraint label `traefik-public`, redirect
@@ -70,9 +70,10 @@ swarmcli charts install ollama swarmcli-charts/ollama --set auth.enabled=true
 ```
 
 The gateway takes Ollama's place in every exposure mode: it publishes `publish.port`, carries
-the Traefik labels (and `labels`), and joins `exposure.network`. Ollama itself keeps only the
-stack's internal network, so nothing reaches it without the key — in-swarm clients included,
-which dial `http://<release>_gateway:11434` instead of `ollama:11434`.
+the Traefik labels (and `labels`), and joins `exposure.network`. It runs beside Ollama, under
+the same placement constraints. Ollama itself keeps only the stack's internal network, so
+nothing on the swarm's networks reaches it without the key — in-swarm clients included, which
+dial `http://<release>_gateway:11434` instead of `ollama:11434`.
 
 ```bash
 curl -H "Authorization: Bearer $KEY" https://ollama.example.com/api/tags
@@ -86,12 +87,14 @@ run it inside the task (`docker exec … ollama pull`) as above.
   above.
 - `published` mode is still plain HTTP, so the key crosses the network in clear text. Use
   `traefik` mode (TLS at the edge) for anything beyond a trusted network.
-- To rotate the key, create a new secret and upgrade with `--set auth.secretName=<new>`; Swarm
-  secrets are immutable.
+- To rotate the key, create a new secret and upgrade with your values plus
+  `--set auth.secretName=<new>` (an upgrade starts from the chart defaults, so pass `-f` too);
+  Swarm secrets are immutable.
+- A browser page calling the API directly fails: its CORS preflight carries no key, so the
+  gateway answers it with 401. Use a server-side client such as Open WebUI.
 - Turning `auth.enabled` on for an existing `published` release fails with `port '11434' is
-  already in use by service '<release>_ollama'`: Swarm creates the gateway before it takes the
-  port off Ollama. Free it first, then upgrade:
-  `docker service update --publish-rm 11434 <release>_ollama`.
+  already in use`: the port changes hands within one deploy, which Swarm refuses. Free it
+  first, then upgrade: `docker service update --publish-rm 11434 <release>_ollama`.
 - Turning `auth.enabled` off again leaves the gateway running, because an upgrade never
   removes a service, and its port and Traefik routers then collide with Ollama's. Remove it
   before that upgrade: `docker service rm <release>_gateway`.
@@ -173,7 +176,7 @@ default) renders no sidecar.
 | `publish.port` | `11434` | Host port in `published` mode |
 | `publish.mode` | `ingress` | `ingress` (routing mesh) or `host` (pinned node) |
 | `service.port` | `11434` | Container API port (LB / publish / dial target) |
-| `placement.constraints` | `[]` | Extra scheduling constraints (the gateway's too) |
+| `placement.constraints` | `[]` | Extra scheduling constraints (the gateway shares Ollama's, data pin included) |
 | `resources.limits.memory` | `""` | Optional memory limit, e.g. `"16G"` |
 | `resources.reservations.memory` | `""` | Optional memory reservation (scheduler places on a node with this free), e.g. `"4G"` |
 | `gpu.enabled` | `false` | Reserve a GPU via Swarm generic resources |

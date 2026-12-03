@@ -46,7 +46,7 @@ persistence:
 # How the Ollama API is exposed:
 #   published - publish the API port on the Swarm directly (default; plain HTTP). Reachable
 #               at <host>:<publish.port>. Ollama has NO auth — only publish on a trusted
-#               network, or turn on auth.enabled.
+#               network (auth.enabled adds a key, but it crosses plain HTTP here).
 #   traefik   - Traefik deploy labels on exposure.network. TLS at the edge. Still no app
 #               auth, so turn on auth.enabled if it faces anything untrusted.
 #   none      - no port, no labels; sits on exposure.network so your own reverse proxy or
@@ -64,8 +64,8 @@ exposure:
 # exposure.network; Ollama keeps only the stack's internal network, so in-swarm clients need
 # the key too and dial <release>_gateway:<service.port>. The key is an EXTERNAL Swarm secret:
 #   openssl rand -hex 32 | docker secret create ollama_api_key -
-# In published mode the port changes hands and Swarm creates the gateway before it updates
-# ollama, so on an existing release free it first:
+# In published mode the port changes hands within one deploy, which Swarm refuses while ollama
+# still holds it, so on an existing release free it first:
 #   docker service update --publish-rm <publish.port> <release>_ollama
 # Turning auth off again leaves the gateway running (an upgrade never removes a service):
 # `docker service rm <release>_gateway` before that upgrade, or its port and Traefik routers
@@ -113,8 +113,8 @@ publish:
 service:
   port: 11434
 
-# Extra scheduling constraints, always applied (independent of the persistence pin), to the
-# gateway as well when auth.enabled.
+# Extra scheduling constraints, always applied (independent of the persistence pin). With
+# auth.enabled the gateway takes the same constraints as ollama, persistence pin included.
 placement:
   constraints: []
 
