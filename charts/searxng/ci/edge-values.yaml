@@ -1,0 +1,7 @@
+# Traefik exposure through a real edge (scripts/e2e-edge/traefik-edge.sh): ci/e2e-check.sh
+# asserts a request routes through it. Plain HTTP, as the edge helper has no ACME.
+exposure:
+  mode: traefik
+ingress:
+  host: searxng.e2e.test
+  tls: false

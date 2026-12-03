@@ -83,6 +83,13 @@
     },
 
     {
+      "description": "searxng ships calver with a commit suffix (2026.12.3-44427d4a8). docker versioning reads the hash as a compatibility suffix, which differs on every tag, so it would never offer an update; this regex compares the date alone.",
+      "matchDepNames": ["searxng/searxng"],
+      "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-[0-9a-f]+$",
+      "labels": ["dependencies", "calver"]
+    },
+
+    {
       "description": "Per-chart semantic commit scope, matching the repo's feat(redis):/fix(traefik): convention.",
       "matchFileNames": ["charts/gitlab/**"],
       "semanticCommitScope": "gitlab"
@@ -103,6 +110,7 @@
     { "matchFileNames": ["charts/redis/**"], "semanticCommitScope": "redis" },
     { "matchFileNames": ["charts/renovate/**"], "semanticCommitScope": "renovate" },
     { "matchFileNames": ["charts/rustfs/**"], "semanticCommitScope": "rustfs" },
+    { "matchFileNames": ["charts/searxng/**"], "semanticCommitScope": "searxng" },
     { "matchFileNames": ["charts/seaweedfs/**"], "semanticCommitScope": "seaweedfs" },
     { "matchFileNames": ["charts/superset/**"], "semanticCommitScope": "superset" },
     { "matchFileNames": ["charts/swarm-cronjob/**"], "semanticCommitScope": "swarm-cronjob" },

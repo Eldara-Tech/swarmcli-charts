@@ -340,6 +340,10 @@ Charts shipping these hooks today — `scripts/lint.sh` requires every chart wit
   Traefik balanced over all four peers, from its access log. `distributed-lifecycle` runs as
   a job of its own: an upgrade rolling every peer one at a time while a client keeps writing,
   then every peer stopped together and started again.
+- **searxng** — the secret key + `traefik-public` for every fixture; for `limiter`,
+  `searxng-net` created up front with the subnet `ci/limiter-values.yaml` passes (swarmcli
+  would otherwise create it on install with any subnet), and for `edge` a real Traefik edge.
+  `ci/e2e-teardown.sh` removes `searxng-net` after every case for the same reason.
 - **seaweedfs** — the two S3 credential secrets (the secret key carries a `/` and a `+`), the
   admin UI's password secret + the `seaweedfs-data` node label + the `seaweedfs-net` client
   overlay for every fixture; per fixture, the bind-mount host dir and its node label, and a real
