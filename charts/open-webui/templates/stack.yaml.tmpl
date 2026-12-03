@@ -32,6 +32,9 @@
 {{- if and .Values.oidc.enabled (not .Values.oidc.clientId) -}}
 {{- fail "oidc.clientId is required when oidc.enabled=true" -}}
 {{- end -}}
+{{- if and .Values.admin.enabled (not .Values.admin.email) -}}
+{{- fail "admin.email is required when admin.enabled=true: the account Open WebUI creates as its first administrator" -}}
+{{- end -}}
 {{- if and .Values.openai.apiKey.enabled (not .Values.openai.baseUrls) -}}
 {{- fail "openai.apiKey.enabled needs at least one openai.baseUrls entry to use the key for" -}}
 {{- end -}}
@@ -56,6 +59,13 @@ version: "3.9"
 {{-   $authority = printf "%s:%d" .Values.ingress.host (.Values.publish.port | int) }}
 {{- end }}
 {{- $webuiUrl := .Values.webuiUrl | default (printf "%s://%s" (ternary "https" "http" $publicTLS) $authority) }}
+{{- /* Browsers send an Origin of scheme://host[:port], never a path or a trailing slash, so
+       CORS_ALLOW_ORIGIN is cut down to that. */}}
+{{- $url := urlParse $webuiUrl }}
+{{- if not (and (has $url.scheme (list "http" "https")) $url.host) }}
+{{-   fail (printf "webuiUrl (%q) must be an absolute http:// or https:// URL" $webuiUrl) }}
+{{- end }}
+{{- $origin := printf "%s://%s" $url.scheme $url.host }}
 {{- /* The stack's own overlay: the embedded Redis and the metrics collector are reachable only
        from this stack, by their service names. */}}
 {{- $internal := or (eq $redisMode "embedded") $metrics }}
@@ -79,6 +89,7 @@ version: "3.9"
 {{- if $redisAuth }}{{ $secrets = append $secrets .Values.redis.auth.secretName }}{{- end }}
 {{- if .Values.openai.apiKey.enabled }}{{ $secrets = append $secrets .Values.openai.apiKey.secretName }}{{- end }}
 {{- if .Values.oidc.enabled }}{{ $secrets = append $secrets .Values.oidc.clientSecretSecretName }}{{- end }}
+{{- if .Values.admin.enabled }}{{ $secrets = append $secrets .Values.admin.passwordSecretName }}{{- end }}
 {{- $secrets = $secrets | uniq }}
 
 {{- /* Launch wrapper. Open WebUI reads only WEBUI_SECRET_KEY from a file (start.sh), so every
@@ -87,6 +98,15 @@ version: "3.9"
        file or `docker inspect`. Passwords that go into a URL are percent-encoded first: a raw
        `@`, `/` or `#` would split the URL in the wrong place. */}}
 {{- $startup := list }}
+{{- /* A private CA is ADDED to the image's trust store, never substituted for it: aiohttp and
+       httpx read SSL_CERT_FILE, requests reads REQUESTS_CA_BUNDLE, and each trusts only the
+       file it is given, so pointing them at the CA alone would drop every public CA. A failed
+       cat stops the task rather than starting it without the CA. */}}
+{{- $caFile := "/run/configs/open-webui-ca.pem" }}
+{{- if .Values.caBundle.enabled }}
+{{-   $startup = append $startup (printf "cat /etc/ssl/certs/ca-certificates.crt %s > /tmp/ca-bundle.crt || exit 1" $caFile) }}
+{{-   $startup = append $startup "export SSL_CERT_FILE=/tmp/ca-bundle.crt REQUESTS_CA_BUNDLE=/tmp/ca-bundle.crt" }}
+{{- end }}
 {{- if or $pg $redisAuth }}
 {{-   $startup = append $startup "urlenc() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(open(sys.argv[1]).read().rstrip(chr(10)), safe=str()))' \"$$1\"; }" }}
 {{- end }}
@@ -110,6 +130,12 @@ version: "3.9"
 {{- if .Values.oidc.enabled }}
 {{-   $startup = append $startup (printf "export OAUTH_CLIENT_SECRET=\"$$(cat /run/secrets/%s)\"" .Values.oidc.clientSecretSecretName) }}
 {{- end }}
+{{- /* Two tasks creating the first administrator at once would both find no users, so only
+       slot 1 gets the password. TASK_SLOT is set only with PostgreSQL; without it there is one
+       task, and it is slot 1. */}}
+{{- if .Values.admin.enabled }}
+{{-   $startup = append $startup (printf "if [ \"$${TASK_SLOT:-1}\" = 1 ]; then export WEBUI_ADMIN_PASSWORD=\"$$(cat /run/secrets/%s)\"; fi" .Values.admin.passwordSecretName) }}
+{{- end }}
 {{- /* Open WebUI runs its Alembic migrations at start, without a lock, and concurrent runs can
        corrupt the schema. So only the task in Swarm slot 1 migrates (one replica is always
        slot 1); every other task waits until the database is at the revision its own image
@@ -128,12 +154,19 @@ version: "3.9"
       "PORT" (.Values.service.port | int)
       "WEBUI_SECRET_KEY_FILE" (printf "/run/secrets/%s" .Values.secretKey.secretName)
       "WEBUI_URL" $webuiUrl
+      "CORS_ALLOW_ORIGIN" $origin
       "OFFLINE_MODE" (ternary "true" "false" .Values.offline)
       "VECTOR_DB" .Values.vectorDb.type
       "STORAGE_PROVIDER" .Values.storage.provider
       "ENABLE_OLLAMA_API" (ternary "true" "false" (not (empty .Values.ollama.baseUrls)))
       "ENABLE_OPENAI_API" (ternary "true" "false" (not (empty .Values.openai.baseUrls)))
 }}
+{{- if eq $url.scheme "https" }}
+{{-   $env = mergeOverwrite $env (dict "WEBUI_SESSION_COOKIE_SECURE" "true") }}
+{{- end }}
+{{- if .Values.admin.enabled }}
+{{-   $env = mergeOverwrite $env (dict "WEBUI_ADMIN_EMAIL" .Values.admin.email "WEBUI_ADMIN_NAME" .Values.admin.name) }}
+{{- end }}
 {{- with .Values.ollama.baseUrls }}
 {{-   $env = mergeOverwrite $env (dict "OLLAMA_BASE_URLS" (join ";" .)) }}
 {{- end }}
@@ -211,6 +244,11 @@ services:
 {{- if .Values.persistence.enabled }}
     volumes:
       - {{ .Values.persistence.volumePath | default .Values.persistence.volumeName }}:/app/backend/data
+{{- end }}
+{{- if .Values.caBundle.enabled }}
+    configs:
+      - source: {{ .Values.caBundle.configName }}
+        target: {{ $caFile }}
 {{- end }}
     secrets:
 {{- range $secrets }}
@@ -391,6 +429,13 @@ services:
 
 volumes:
   {{ .Values.persistence.volumeName }}: {}
+{{- end }}
+
+{{- if .Values.caBundle.enabled }}
+
+configs:
+  {{ .Values.caBundle.configName }}:
+    external: true
 {{- end }}
 
 secrets:

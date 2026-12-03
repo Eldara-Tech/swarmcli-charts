@@ -8,17 +8,19 @@
 #   * the persistence node label, and traefik-public;
 #   * postgres: PostgreSQL 18 (owui-e2e-postgres) on postgres-net, whose password is full of
 #     URL delimiters, so only a percent-encoded DATABASE_URL can log in;
-#   * scaled: a pgvector PostgreSQL (owui-e2e-pgvector) on postgres-net, set up the way the
-#     README tells operators to: a superuser creates the extension, Open WebUI logs in as a
-#     plain owner role; and SeaweedFS (owui-e2e-s3) on owui-e2e-s3 with the bucket created;
-#   * oidc: a stub OpenID provider (owui-e2e-idp) on traefik-public;
+#   * scaled, upgrade: a pgvector PostgreSQL (owui-e2e-pgvector) on postgres-net, set up the
+#     way the README tells operators to: a superuser creates the extension, Open WebUI logs in
+#     as a plain owner role; and SeaweedFS (owui-e2e-s3) on owui-e2e-s3 with the bucket created;
+#   * oidc: a stub OpenID provider (owui-e2e-idp) on traefik-public, over https with a
+#     certificate from a private CA generated here, and that CA as the open_webui_ca_bundle
+#     Swarm config;
 #   * backend: a mock Ollama (owui-e2e-mock-ollama, ci/mock-ollama.js) on owui-e2e-backend;
 #   * edge: the traefik chart as a real edge (scripts/e2e-edge/traefik-edge.sh);
 #   * bind-mount: the host directory.
 # ci/e2e-teardown.sh removes everything created here except the shared traefik-public.
 #
-# INVARIANT: the database password, the S3 keys and the client secret below equal what
-# ci/e2e-check.sh expects; this hook owns both sides.
+# INVARIANT: the database password, the S3 keys, the client secret and the admin password below
+# equal what ci/e2e-check.sh expects; this hook owns both sides.
 #
 # Idempotent: safe to re-run after a crashed run (every step tolerates "already exists").
 set -euo pipefail
@@ -28,6 +30,7 @@ case="$3"
 DBPW='p@ss/w:rd#e2e'                 # == ci/e2e-check.sh; @ / : # all split a raw URL
 S3_KEY=owui-e2e
 S3_SECRET=owui-e2e-s3-secret
+PASSWORD='owui-e2e-Passw0rd'          # == ci/e2e-check.sh; admin.enabled's first administrator
 CURL_IMAGE=curlimages/curl:8.23.0
 
 secret() {
@@ -41,6 +44,7 @@ secret open_webui_redis_password owui-e2e-redis
 secret open_webui_openai_api_key owui-e2e-openai
 # Distinctive, so ci/e2e-check.sh's "absent from docker inspect" cannot match anything else.
 secret open_webui_oidc_client_secret 'sw4rm-owui-oidc-e2e-secret'
+secret open_webui_admin_password "$PASSWORD"
 
 node="$(docker node ls --format '{{.ID}} {{.Self}}' 2>/dev/null | awk '$2=="true"{print $1; exit}')"
 [ -n "$node" ] || node="$(docker node ls -q 2>/dev/null | sed -n 1p)"
@@ -91,7 +95,7 @@ if [ "$case" = "postgres" ]; then
   wait_pg owui-e2e-postgres openwebui openwebui
 fi
 
-if [ "$case" = "scaled" ]; then
+if [ "$case" = "scaled" ] || [ "$case" = "upgrade" ]; then
   docker network create --driver overlay --attachable postgres-net >/dev/null 2>&1 || true
   docker network create --driver overlay --attachable owui-e2e-s3 >/dev/null 2>&1 || true
   docker service rm owui-e2e-pgvector owui-e2e-s3 >/dev/null 2>&1 || true
@@ -125,22 +129,44 @@ if [ "$case" = "scaled" ]; then
   case "$got" in 200|409) ;; *) echo "  FAIL: could not create the open-webui bucket on SeaweedFS (last: '$got')"; exit 1 ;; esac
 fi
 
-# A stub OpenID provider on traefik-public: busybox httpd serving a discovery document and an
-# empty key set. Nobody logs in, so the token and userinfo endpoints never answer, but they are
-# named. The discovery URL must equal ci/oidc-values.yaml's oidc.providerUrl.
+# A stub OpenID provider on traefik-public: nginx serving a discovery document and an empty key
+# set over https, with a certificate from a private CA generated here, which reaches Open WebUI
+# as the open_webui_ca_bundle config. So discovery, and with it the login redirect, works only
+# if Open WebUI trusts that CA. Nobody logs in, so the token and userinfo endpoints never
+# answer, but they are named. The discovery URL must equal ci/oidc-values.yaml's
+# oidc.providerUrl. The config is recreated every run: it is immutable, and one left over from
+# an earlier run would name a CA the new certificate does not come from. The PEMs travel
+# base64-encoded in the stub's environment (charts/vaultwarden's hook does the same).
 if [ "$case" = "oidc" ]; then
-  iss=http://owui-e2e-idp:8080/realms/e2e
+  iss=https://owui-e2e-idp:8443/realms/e2e
   discovery="{\"issuer\":\"$iss\",\"authorization_endpoint\":\"$iss/protocol/openid-connect/auth\",\"token_endpoint\":\"$iss/protocol/openid-connect/token\",\"userinfo_endpoint\":\"$iss/protocol/openid-connect/userinfo\",\"jwks_uri\":\"$iss/protocol/openid-connect/certs.json\",\"response_types_supported\":[\"code\"],\"subject_types_supported\":[\"public\"],\"id_token_signing_alg_values_supported\":[\"RS256\"]}"
+  tls="$(mktemp -d)"
+  trap 'rm -rf "$tls"' EXIT
+  printf '[req]\ndistinguished_name=dn\nx509_extensions=v3\nprompt=no\n[dn]\nCN=open-webui e2e CA\n[v3]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n' >"$tls/ca.cnf"
+  printf 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:owui-e2e-idp\n' >"$tls/idp.ext"
+  openssl req -x509 -config "$tls/ca.cnf" -newkey rsa:2048 -nodes -sha256 -days 2 \
+    -keyout "$tls/ca.key" -out "$tls/ca.pem" 2>/dev/null
+  openssl req -new -newkey rsa:2048 -nodes -sha256 -subj /CN=owui-e2e-idp \
+    -keyout "$tls/idp.key" -out "$tls/idp.csr" 2>/dev/null
+  openssl x509 -req -sha256 -days 2 -in "$tls/idp.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" \
+    -CAcreateserial -extfile "$tls/idp.ext" -out "$tls/idp.pem" 2>/dev/null
+  openssl verify -CAfile "$tls/ca.pem" "$tls/idp.pem" >/dev/null \
+    || { echo "  FAIL: the stub's certificate does not verify against the CA generated for it"; exit 1; }
+  docker config rm open_webui_ca_bundle >/dev/null 2>&1 || true
+  docker config create open_webui_ca_bundle "$tls/ca.pem" >/dev/null
   docker service rm owui-e2e-idp >/dev/null 2>&1 || true
   docker service create --detach --name owui-e2e-idp --network traefik-public --env DISCOVERY="$discovery" \
-    busybox:1.37 sh -c 'd=/www/realms/e2e && mkdir -p "$d/.well-known" "$d/protocol/openid-connect" &&
+    --env CERT_B64="$(base64 <"$tls/idp.pem" | tr -d '\n')" --env KEY_B64="$(base64 <"$tls/idp.key" | tr -d '\n')" \
+    nginx:1.30.8-alpine sh -c 'd=/www/realms/e2e && mkdir -p "$d/.well-known" "$d/protocol/openid-connect" &&
       printf "%s" "$DISCOVERY" > "$d/.well-known/openid-configuration" &&
       printf "{\"keys\":[]}" > "$d/protocol/openid-connect/certs.json" &&
-      printf ".well-known/openid-configuration:application/json\n.json:application/json\n" > /etc/httpd.conf &&
-      exec httpd -f -v -p 8080 -h /www -c /etc/httpd.conf' >/dev/null
+      printf "%s" "$CERT_B64" | base64 -d > /etc/nginx/idp.pem && printf "%s" "$KEY_B64" | base64 -d > /etc/nginx/idp.key &&
+      printf "events {}\nhttp { server { listen 8443 ssl; ssl_certificate /etc/nginx/idp.pem; ssl_certificate_key /etc/nginx/idp.key; root /www; default_type application/json; } }\n" > /etc/nginx/nginx.conf &&
+      exec nginx -g "daemon off;"' >/dev/null
+  # -k: this only waits for it to serve. Whether the CA is trusted is Open WebUI's to prove.
   got=""
   for _ in $(seq 1 40); do
-    got="$(docker run --rm --network traefik-public "$CURL_IMAGE" -s -o /dev/null -w '%{http_code} %{content_type}' \
+    got="$(docker run --rm --network traefik-public "$CURL_IMAGE" -sk -o /dev/null -w '%{http_code} %{content_type}' \
       --max-time 5 "$iss/.well-known/openid-configuration" 2>/dev/null || true)"
     [ "$got" = "200 application/json" ] && break
     sleep 3

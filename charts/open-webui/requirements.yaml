@@ -52,4 +52,8 @@ secrets:
     description: "openai.apiKey.enabled only - API key for the OpenAI-compatible servers"
   - name: "{{ .Values.oidc.clientSecretSecretName }}"
     description: "oidc.enabled only - OpenID Connect client secret"
-configs: []
+  - name: "{{ .Values.admin.passwordSecretName }}"
+    description: "admin.enabled only - password of the first administrator, admin.email"
+configs:
+  - name: "{{ .Values.caBundle.configName }}"
+    description: "caBundle.enabled only - PEM CA certificate(s) added to Open WebUI's trust store"

@@ -309,13 +309,15 @@ Charts shipping these hooks today — `scripts/lint.sh` requires every chart wit
   refuses to start on an empty set but this run is about the chart, not about converging a swarm.
 - **ollama** — the `ollama-data` node-label pin + `traefik-public` + the bind-mount host dir.
   No secret: Ollama has no auth.
-- **open-webui** — the seven dummy secrets + the `open-webui-data` node label + `traefik-public`
+- **open-webui** — the eight dummy secrets + the `open-webui-data` node label + `traefik-public`
   for every fixture. Per fixture: PostgreSQL (`owui-e2e-postgres`, a password full of `@ / : #`)
-  for `postgres`; a stub OpenID provider (`owui-e2e-idp`) for `oidc`; a mock Ollama
-  (`owui-e2e-mock-ollama`, `ci/mock-ollama.js`) on `owui-e2e-backend` for `backend`; the
-  traefik edge for `edge`; and for `scaled` a pgvector PostgreSQL (`owui-e2e-pgvector`, a plain
-  owner role with the extension created by the superuser, as the README says) plus SeaweedFS
-  (`owui-e2e-s3`) with the bucket created. `owui-e2e-*` names keep it clear of the other hooks.
+  for `postgres`; a stub OpenID provider (`owui-e2e-idp`) over https, with its private CA as the
+  `open_webui_ca_bundle` config, for `oidc`; a mock Ollama (`owui-e2e-mock-ollama`,
+  `ci/mock-ollama.js`) on `owui-e2e-backend` for `backend`; the traefik edge for `edge`; and for
+  `scaled` and `upgrade` a pgvector PostgreSQL (`owui-e2e-pgvector`, a plain owner role with the
+  extension created by the superuser, as the README says) plus SeaweedFS (`owui-e2e-s3`) with
+  the bucket created. `default`'s check backs up to the `owui-e2e-backup` volume, and `upgrade`'s
+  runs `swarmcli charts upgrade` itself. `owui-e2e-*` names keep it clear of the other hooks.
 - **loki** — the `loki-data` node label + the `monitoring` overlay for every fixture; per
   fixture, the bind-mount host dir, a real Traefik edge (`edge`), and — for `external-config` /
   `external-secret` — a Swarm config/secret holding the chart's own shipped Loki configuration,

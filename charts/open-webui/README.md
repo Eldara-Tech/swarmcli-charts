@@ -34,8 +34,18 @@ swarmcli charts install open-webui swarmcli-charts/open-webui --set ingress.host
 ```
 
 Open `https://chat.example.com`. The first account you create becomes the administrator, and
-sign-up then turns itself off. Further users are added in the admin panel, or let in through
-[single sign-on](#single-sign-on).
+sign-up then turns itself off. Until then, anyone who reaches the URL can claim it. To have
+the administrator exist from the start instead:
+
+```bash
+printf '%s' '<password>' | docker secret create open_webui_admin_password -
+swarmcli charts install open-webui swarmcli-charts/open-webui --set ingress.host=chat.example.com \
+  --set admin.enabled=true --set admin.email=admin@example.com
+```
+
+Open WebUI creates that account on its first start, only while it has no users, and turns
+sign-up off. Changing `admin.*` later does nothing. Further users are added in the admin
+panel, or let in through [single sign-on](#single-sign-on).
 
 ## Connecting a model server
 
@@ -70,7 +80,8 @@ and from then on the database wins. Changing these values on an existing release
 nothing; change them in the admin panel instead:
 
 - `ollama.baseUrls`, `openai.baseUrls` and whether each connection is on (the API key too);
-- `webuiUrl`;
+- `webuiUrl` itself, though the CORS origin and the cookie flag derived from it
+  ([Exposure](#exposure)) follow it on every start;
 - anything in `extraEnv` that Open WebUI also shows in its admin panel, such as
   `ENABLE_SIGNUP`, `DEFAULT_USER_ROLE`, `RAG_EMBEDDING_ENGINE` and `ENABLE_WEB_SEARCH`.
 
@@ -94,6 +105,39 @@ named volume, so a first start needs no download.
   `host-mount` in `Chart.yaml`. A bind mount is not seeded from the image, so Open WebUI
   downloads its models from Hugging Face on the first start.
 
+## Backup and restore
+
+With one replica, everything is in the data volume: the SQLite database, the Chroma vector
+store and the uploads. Chroma's index files cannot be copied safely while Open WebUI writes
+them, so the backup stops it for a moment. On the node labelled `open-webui-data`, for a
+release named `open-webui`:
+
+```bash
+svc=open-webui_open-webui vol=open-webui_open-webui-data
+docker service scale "$svc=0"
+docker run --rm -v "$vol":/data:ro -v "$PWD":/backup busybox:1.37 \
+  tar czf "/backup/open-webui-$(date +%F).tgz" -C /data .
+docker service scale "$svc=1"
+```
+
+Open WebUI is down from the first `scale` until it has started again, a minute or two. A
+restore is the same, with the volume emptied and the archive unpacked into it:
+
+```bash
+docker service scale "$svc=0"
+docker run --rm -v "$vol":/data -v "$PWD":/backup busybox:1.37 \
+  sh -c 'find /data -mindepth 1 -delete && tar xzf /backup/open-webui-<date>.tgz -C /data'
+docker service scale "$svc=1"
+```
+
+- Restore into the Open WebUI version that made the archive, or a newer one. Open WebUI
+  migrates the database forward on start, never back.
+- Keep the `open_webui_secret_key` secret with the archives. It signs every session, and Open
+  WebUI encrypts the OAuth tokens it stores with it.
+- With `persistence.volumePath`, mount that host path in place of `$vol`.
+- PostgreSQL and S3 hold their part of the data outside the volume; back them up with their
+  own tools. The scaled shape keeps nothing in its tasks at all.
+
 ## Exposure
 
 - **`traefik`** (default) carries Traefik deploy labels on `exposure.network`, with TLS at
@@ -108,6 +152,13 @@ named volume, so a first start needs no download.
 `WEBUI_URL`, the address Open WebUI puts in links and emails, is derived from `ingress.host`
 and `ingress.tls`, plus the port in published mode. Set `webuiUrl` when users reach it
 somewhere else.
+
+Its origin (`scheme://host[:port]`) is also the only origin Open WebUI accepts cross-origin
+requests and websocket connections from. A browser on any other hostname loads the page but
+loses the websocket that chat replies stream over. With an `https` URL the session cookies are
+`Secure`, so the browser never sends them over plain HTTP. Unlike `WEBUI_URL`, both follow the
+values on every start. To allow more origins, set `extraEnv.CORS_ALLOW_ORIGIN` to a
+`;`-separated list.
 
 ## PostgreSQL
 
@@ -147,7 +198,8 @@ swarmcli charts install open-webui swarmcli-charts/open-webui --set ingress.host
 ```
 
 - Open WebUI fetches the discovery document server-side, so the provider's URL must resolve
-  and be trusted from inside the task.
+  from inside the task, and its certificate must be trusted there: for a private CA, see
+  [Trusting a private CA](#trusting-a-private-ca).
 - `oidc.signup` (on) creates an account on a user's first login. With it off, only existing
   accounts can log in.
 - `oidc.mergeAccountsByEmail` logs an SSO user into an existing account with the same email.
@@ -156,6 +208,22 @@ swarmcli charts install open-webui swarmcli-charts/open-webui --set ingress.host
   `ENABLE_OAUTH_ROLE_MANAGEMENT: "true"`, `OAUTH_ROLES_CLAIM`, `OAUTH_ALLOWED_ROLES` and
   `OAUTH_ADMIN_ROLES`, or `ENABLE_OAUTH_GROUP_MANAGEMENT`. To offer only SSO, set
   `ENABLE_LOGIN_FORM: "False"` on the first install (it is a first-start setting).
+
+## Trusting a private CA
+
+An OpenID provider or a model server whose certificate comes from a private CA, such as an
+internal Keycloak, is refused until Open WebUI trusts that CA. Put the CA certificate(s), PEM,
+in a Swarm **config** and turn on `caBundle`:
+
+```bash
+docker config create open_webui_ca_bundle ./ca.pem
+swarmcli charts upgrade open-webui swarmcli-charts/open-webui -f open-webui-values.yaml --set caBundle.enabled=true
+```
+
+At start the launch wrapper appends the CA to the image's system bundle and points
+`SSL_CERT_FILE` (read by aiohttp and httpx) and `REQUESTS_CA_BUNDLE` (read by requests) at the
+result, so public CAs keep working. A Swarm config cannot change in place: to rotate the CA,
+create it under a new name and set `caBundle.configName`.
 
 ## Scaling out
 
@@ -335,6 +403,9 @@ puts on every target. Another Prometheus needs the same relabelling of
 | `image.tag` | `""` | Image tag, defaults to `appVersion` in Chart.yaml |
 | `replicas` | `1` | `1` = single shape; more needs the [scaled shape](#scaling-out) |
 | `secretKey.secretName` | `open_webui_secret_key` | Secret holding `WEBUI_SECRET_KEY` (mandatory) |
+| `admin.enabled` | `false` | Create the first administrator on the first start, and close sign-up |
+| `admin.email` / `.name` | `""` / `Admin` | That administrator's email (required when enabled) and name |
+| `admin.passwordSecretName` | `open_webui_admin_password` | Secret holding its password |
 | `persistence.enabled` | `true` | Persist `/app/backend/data` and pin to its node; `false` is required for `replicas` > 1 |
 | `persistence.volumeName` | `open-webui-data` | Named volume |
 | `persistence.volumePath` | `""` | Absolute host path to bind-mount instead (takes precedence) |
@@ -343,7 +414,7 @@ puts on every target. Another Prometheus needs the same relabelling of
 | `exposure.network` | `traefik-public` | External ingress overlay (traefik/none modes) |
 | `ingress.host` | `open-webui.example.com` | Public hostname |
 | `ingress.tls` | `true` | HTTPS at the edge (traefik/none modes) |
-| `webuiUrl` | `""` | `WEBUI_URL`; `""` derives it from `ingress.*` (first start only) |
+| `webuiUrl` | `""` | `WEBUI_URL`; `""` derives it from `ingress.*` (first start only). Its origin is the CORS origin, and `https` makes cookies `Secure` (every start) |
 | `traefik.certResolver` | `le` | Traefik certificate resolver |
 | `traefik.entrypoints.http` / `.https` | `http` / `https` | Traefik entrypoints |
 | `traefik.routerName` | `""` | Router/service name; `""` = release name |
@@ -384,12 +455,13 @@ puts on every target. Another Prometheus needs the same relabelling of
 | `oidc.scopes` | `openid email profile` | Requested scopes |
 | `oidc.signup` | `true` | Create an account on a first SSO login |
 | `oidc.mergeAccountsByEmail` | `false` | Log an SSO user into the account with the same email |
+| `caBundle.enabled` / `.configName` | `false` / `open_webui_ca_bundle` | Config holding PEM CA certificate(s) to trust besides the public ones |
 | `offline` | `false` | `OFFLINE_MODE`: no Hugging Face downloads, no update check |
 | `metrics.enabled` | `false` | Add the OpenTelemetry Collector |
 | `metrics.image.repository` / `.tag` | `otel/opentelemetry-collector` / pinned in `values.yaml` | Collector image |
 | `metrics.network` | `monitoring` | Overlay Prometheus scrapes on |
 | `metrics.resources.limits.memory` | `256M` | Collector memory limit |
-| `extraEnv` | `{}` | Extra environment, overriding the chart's, except what the launch wrapper builds from secrets (`DATABASE_URL`, `REDIS_URL` with a password, the S3 keys, `OPENAI_API_KEYS`, `OAUTH_CLIENT_SECRET`) |
+| `extraEnv` | `{}` | Extra environment, overriding the chart's, except what the launch wrapper exports (`DATABASE_URL`, `REDIS_URL` with a password, the S3 keys, `OPENAI_API_KEYS`, `OAUTH_CLIENT_SECRET`, `WEBUI_ADMIN_PASSWORD`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`) |
 | `placement.constraints` | `[]` | Extra scheduling constraints |
 | `resources.limits.memory` / `reservations.memory` | `""` | Per-task memory limit / reservation |
 | `healthcheck.enabled` | `true` | The image's `/health` check |

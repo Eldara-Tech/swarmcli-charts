@@ -13,7 +13,9 @@
 #   5. OIDC and metrics settings render only when enabled, and the metrics collector carries
 #      exactly the two discovery labels while Open WebUI stays off the monitoring overlay;
 #   6. with PostgreSQL, only the task in slot 1 migrates, and the others wait for it;
-#   7. the render refuses replicas > 1 without shared state, and the other invalid combinations.
+#   7. CORS is WEBUI_URL's origin and cookies are Secure exactly with https; the admin password
+#      reaches only slot 1; a CA bundle is appended to the system one, only when enabled;
+#   8. the render refuses replicas > 1 without shared state, and the other invalid combinations.
 set -euo pipefail
 
 out="$1"
@@ -39,7 +41,7 @@ svc_secrets="$(yq -r "$app.secrets // [] | .[]" "$out")"
 app_nets="$(yq -r "$app.networks // [] | .[]" "$out")"
 
 # 1. No plaintext credential, in any render.
-for k in WEBUI_SECRET_KEY DATABASE_URL OAUTH_CLIENT_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY OPENAI_API_KEYS; do
+for k in WEBUI_SECRET_KEY DATABASE_URL OAUTH_CLIENT_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY OPENAI_API_KEYS WEBUI_ADMIN_PASSWORD; do
   [ "$(has_env "$k")" = "false" ] || note "$case: $k is rendered into the environment; it must come from a secret"
 done
 case "$(env_of REDIS_URL)" in *@*) note "$case: REDIS_URL carries credentials in the environment" ;; esac
@@ -78,7 +80,7 @@ fi
 # 5a. OIDC only when enabled.
 oauth_keys="$(yq -r "$app.environment | keys | .[] | select(test(\"^(OAUTH_|OPENID_|ENABLE_OAUTH_)\"))" "$out")"
 if [ "$case" = "oidc" ]; then
-  for kv in "OPENID_PROVIDER_URL=http://owui-e2e-idp:8080/realms/e2e/.well-known/openid-configuration" \
+  for kv in "OPENID_PROVIDER_URL=https://owui-e2e-idp:8443/realms/e2e/.well-known/openid-configuration" \
             "OAUTH_CLIENT_ID=open-webui-e2e" "OAUTH_PROVIDER_NAME=E2E" "OAUTH_SCOPES=openid email profile" \
             "ENABLE_OAUTH_SIGNUP=true" "OAUTH_MERGE_ACCOUNTS_BY_EMAIL=false"; do
     [ "$(env_of "${kv%%=*}")" = "${kv#*=}" ] || note "$case: ${kv%%=*} is '$(env_of "${kv%%=*}")', expected '${kv#*=}'"
@@ -112,7 +114,7 @@ fi
 # 6. With PostgreSQL, slot 1 migrates and every other task waits for the schema.
 gate='if [ "$$TASK_SLOT" != 1 ]; then export ENABLE_DB_MIGRATIONS=false; until'
 case "$case" in
-  postgres|scaled|scaled-external)
+  postgres|scaled|scaled-external|upgrade)
     [ "$(env_of TASK_SLOT)" = "{{.Task.Slot}}" ] || note "$case: TASK_SLOT is '$(env_of TASK_SLOT)', expected the Swarm template {{.Task.Slot}}"
     grep -F "$gate" <<<"$cmd" >/dev/null || note "$case: the wrapper does not keep tasks other than slot 1 from migrating"
     # open_webui.env exits on an empty WEBUI_SECRET_KEY, which the image sets, so without the key
@@ -127,8 +129,8 @@ case "$case" in
     ;;
 esac
 
-# The embedded Redis exists exactly in the embedded fixture, and the websockets use it.
-if [ "$case" = "scaled" ]; then
+# The embedded Redis exists exactly in the embedded fixtures, and the websockets use it.
+if [ "$case" = "scaled" ] || [ "$case" = "upgrade" ]; then
   [ "$(yq -r '.services | has("redis")' "$out")" = "true" ] || note "$case: redis.mode embedded but no redis service"
   [ "$(env_of REDIS_URL)/$(env_of WEBSOCKET_MANAGER)" = "redis://redis:6379/0/redis" ] \
     || note "$case: REDIS_URL/WEBSOCKET_MANAGER are '$(env_of REDIS_URL)/$(env_of WEBSOCKET_MANAGER)'"
@@ -147,7 +149,44 @@ if [ "$case" = "postgres" ]; then
     || note "$case: the wrapper does not export DATABASE_URL with the percent-encoded password"
 fi
 
-# 7. The refusals, rendered from this chart with the renderer test-charts.sh exports, once,
+# 7a. CORS is WEBUI_URL's origin, and the session cookie is Secure exactly when that is https.
+webui_url="$(env_of WEBUI_URL)"
+origin="$(sed -E 's#^([a-z]+://[^/]+).*#\1#' <<<"$webui_url")"
+[ "$(env_of CORS_ALLOW_ORIGIN)" = "$origin" ] || note "$case: CORS_ALLOW_ORIGIN is '$(env_of CORS_ALLOW_ORIGIN)', expected WEBUI_URL's origin '$origin'"
+case "$case" in
+  default)   [ "$origin" = "https://open-webui.example.com" ] || note "$case: WEBUI_URL's origin is '$origin'" ;;
+  published) [ "$origin" = "http://localhost:3000" ] || note "$case: WEBUI_URL's origin is '$origin'" ;;
+esac
+case "$webui_url" in
+  https://*) [ "$(env_of WEBUI_SESSION_COOKIE_SECURE)" = "true" ] || note "$case: WEBUI_URL is https but the session cookie is not Secure" ;;
+  *) [ "$(has_env WEBUI_SESSION_COOKIE_SECURE)" = "false" ] || note "$case: WEBUI_SESSION_COOKIE_SECURE renders for a plain-http WEBUI_URL" ;;
+esac
+
+# 7b. The first administrator: only in scaled, and its password only in slot 1.
+admin_gate='if [ "$${TASK_SLOT:-1}" = 1 ]; then export WEBUI_ADMIN_PASSWORD="$$(cat /run/secrets/open_webui_admin_password)"; fi'
+if [ "$case" = "scaled" ]; then
+  [ "$(env_of WEBUI_ADMIN_EMAIL)/$(env_of WEBUI_ADMIN_NAME)" = "admin@e2e.test/Admin" ] \
+    || note "$case: WEBUI_ADMIN_EMAIL/NAME are '$(env_of WEBUI_ADMIN_EMAIL)/$(env_of WEBUI_ADMIN_NAME)'"
+  grep -F "$admin_gate" <<<"$cmd" >/dev/null || note "$case: the wrapper does not give the admin password to slot 1 alone: $cmd"
+else
+  [ "$(has_env WEBUI_ADMIN_EMAIL)" = "false" ] || note "$case: WEBUI_ADMIN_EMAIL renders although admin.enabled is false"
+  grep -F WEBUI_ADMIN_PASSWORD <<<"$cmd" >/dev/null && note "$case: the wrapper exports WEBUI_ADMIN_PASSWORD although admin.enabled is false"
+fi
+
+# 7c. The CA bundle, only in oidc: the mounted CA appended to the system bundle, never instead.
+bundle='cat /etc/ssl/certs/ca-certificates.crt /run/configs/open-webui-ca.pem > /tmp/ca-bundle.crt || exit 1; export SSL_CERT_FILE=/tmp/ca-bundle.crt REQUESTS_CA_BUNDLE=/tmp/ca-bundle.crt; '
+mounts="$(yq -r "$app.configs // [] | map(.source + \">\" + .target) | join(\",\")" "$out")"
+if [ "$case" = "oidc" ]; then
+  case "$cmd" in "$bundle"*) ;; *) note "$case: the wrapper does not start by appending the CA to the system bundle: $cmd" ;; esac
+  [ "$mounts" = "open_webui_ca_bundle>/run/configs/open-webui-ca.pem" ] || note "$case: the CA config mounts are '$mounts'"
+  [ "$(yq -r '.configs.open_webui_ca_bundle.external // false' "$out")" = "true" ] || note "$case: open_webui_ca_bundle is not declared external"
+else
+  [ -z "$mounts" ] || note "$case: configs mounted although caBundle.enabled is false: $mounts"
+  [ "$(yq -r '.configs // {} | length' "$out")" = "0" ] || note "$case: top-level configs render although caBundle.enabled is false"
+  grep -F SSL_CERT_FILE <<<"$cmd" >/dev/null && note "$case: the wrapper sets SSL_CERT_FILE although caBundle.enabled is false"
+fi
+
+# 8. The refusals, rendered from this chart with the renderer test-charts.sh exports, once,
 #    from the default fixture.
 [ "$case" = "default" ] || exit "$fail"
 chart="$(cd "$(dirname "$0")/.." && pwd)"
@@ -175,6 +214,15 @@ refused "openai.apiKey.enabled needs at least one openai.baseUrls entry" --set o
 refused "extraEnv: ENABLE_OTEL is set by the chart while metrics.enabled" --set metrics.enabled=true --set extraEnv.ENABLE_OTEL=false
 refused "persistence.volumeName is a Docker named-volume name" --set persistence.volumeName=a/b
 refused "is also one of Open WebUI's own networks" --set metrics.enabled=true --set metrics.network=traefik-public
+refused "admin.email is required when admin.enabled=true" --set admin.enabled=true
+refused "must be an absolute http:// or https:// URL" --set webuiUrl=open-webui.example.com
+# A webuiUrl with a port and a path: the origin keeps the port and drops the path.
+if render --set webuiUrl=https://chat.example.com:8443/ui/ >"$tmp/url.out" 2>"$tmp/err"; then
+  got="$(yq -r "$app.environment.CORS_ALLOW_ORIGIN" "$tmp/url.out")"
+  [ "$got" = "https://chat.example.com:8443" ] || note "webuiUrl https://chat.example.com:8443/ui/: CORS_ALLOW_ORIGIN is '$got'"
+else
+  note "webuiUrl https://chat.example.com:8443/ui/ was refused: $(cat "$tmp/err")"
+fi
 # The scaled fixture itself renders: the refusals above are about what is missing, not about scale.
 render -f "$chart/ci/scaled-values.yaml" >/dev/null 2>"$tmp/err" || note "the scaled fixture was refused: $(cat "$tmp/err")"
 # A password-protected external Redis WITHOUT PostgreSQL still gets the encoder its URL uses.

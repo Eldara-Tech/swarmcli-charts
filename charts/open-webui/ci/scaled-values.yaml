@@ -1,9 +1,13 @@
 # The scaled shape: two stateless replicas sharing a pgvector PostgreSQL, an S3 bucket and the
 # embedded Redis, with metrics on. ci/e2e-setup.sh stands up the database (pgvector image, the
 # extension created as superuser) and a SeaweedFS S3 with the bucket; ci/e2e-check.sh proves
-# one task migrated, an account and a file made through one task are seen through the other,
-# and both tasks report metrics under their own instance.
+# one task migrated and only that one created the admin account, the admin and a file made
+# through one task are seen through the other, and both tasks report metrics under their own
+# instance.
 replicas: 2
+admin:
+  enabled: true
+  email: admin@e2e.test
 persistence:
   enabled: false
 database:

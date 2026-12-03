@@ -35,6 +35,18 @@ replicas: 1
 secretKey:
   secretName: open_webui_secret_key
 
+# The first administrator. Open WebUI makes whoever signs up first its admin, so a fresh install
+# belongs to its first visitor. enabled => Open WebUI creates this account itself on its first
+# start (only while the database has no users) and turns sign-up off, as a first sign-up does.
+# With replicas > 1 only the task in slot 1 creates it. The password is an EXTERNAL Swarm
+# secret, read by the launch wrapper. Pre-create:
+#   printf '%s' '<password>' | docker secret create open_webui_admin_password -
+admin:
+  enabled: false
+  email: ""
+  name: Admin
+  passwordSecretName: open_webui_admin_password
+
 # Persistence (single shape). A named volume at /app/backend/data: the SQLite database, the
 # embedded Chroma store, uploads, and the embedding/speech models the image ships, which Docker
 # copies into a new named volume. enabled:false => ephemeral (everything above is lost with the
@@ -68,7 +80,11 @@ ingress:
   tls: true
 
 # WEBUI_URL, the URL users reach Open WebUI at. "" => derived from ingress.host and
-# ingress.tls (with publish.port in published mode). Applies on first start only.
+# ingress.tls (with publish.port in published mode). WEBUI_URL itself applies on first start
+# only. Two settings follow it on every start: Open WebUI accepts cross-origin requests and
+# websocket connections only from its origin (CORS_ALLOW_ORIGIN), so a browser on any other
+# hostname loses the websocket chats stream over; and with https its session cookies are Secure
+# (WEBUI_SESSION_COOKIE_SECURE).
 webuiUrl: ""
 
 # traefik-mode routing. The defaults match the traefik chart in this repository; adjust
@@ -209,6 +225,15 @@ oidc:
   # Sign an SSO login into an existing account with the same email.
   mergeAccountsByEmail: false
 
+# Extra CA certificate(s) Open WebUI trusts for its OUTBOUND TLS: an OpenID provider or a model
+# server whose certificate comes from a private CA, such as an internal Keycloak. The PEM file
+# is an EXTERNAL Swarm config (a CA certificate is not a secret), referenced only while enabled.
+# At start it is appended to the image's own bundle, so public CAs keep working. Pre-create:
+#   docker config create open_webui_ca_bundle ./ca.pem
+caBundle:
+  enabled: false
+  configName: open_webui_ca_bundle
+
 # OFFLINE_MODE: no Hugging Face downloads, no update check. The image ships its default
 # embedding and speech models, so the defaults work offline on a named volume.
 offline: false
@@ -237,7 +262,8 @@ metrics:
 # (https://docs.openwebui.com/reference/env-configuration); this is the way in for all of them,
 # e.g. ENABLE_OAUTH_ROLE_MANAGEMENT, RAG_EMBEDDING_ENGINE. The launch wrapper's exports win
 # over these: DATABASE_URL (database.type: postgres), REDIS_URL (an external Redis with a
-# password), S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY, OPENAI_API_KEYS and OAUTH_CLIENT_SECRET.
+# password), S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY, OPENAI_API_KEYS, OAUTH_CLIENT_SECRET,
+# WEBUI_ADMIN_PASSWORD, and SSL_CERT_FILE / REQUESTS_CA_BUNDLE (caBundle).
 extraEnv: {}
 
 # Extra scheduling constraints, always applied (independent of the persistence pin).

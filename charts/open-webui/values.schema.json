@@ -18,6 +18,16 @@
       },
       "required": ["secretName"]
     },
+    "admin": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "email": { "type": "string" },
+        "name": { "type": "string", "minLength": 1 },
+        "passwordSecretName": { "type": "string", "minLength": 1 }
+      },
+      "required": ["enabled", "email", "name", "passwordSecretName"]
+    },
     "persistence": {
       "type": "object",
       "properties": {
@@ -196,6 +206,14 @@
         "mergeAccountsByEmail": { "type": "boolean" }
       },
       "required": ["enabled", "providerUrl", "clientId", "clientSecretSecretName", "providerName", "scopes", "signup", "mergeAccountsByEmail"]
+    },
+    "caBundle": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "configName": { "type": "string", "minLength": 1 }
+      },
+      "required": ["enabled", "configName"]
     },
     "offline": { "type": "boolean" },
     "metrics": {
