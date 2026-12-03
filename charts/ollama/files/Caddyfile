@@ -1,0 +1,36 @@
+# API-key gateway in front of Ollama (auth.enabled). Ollama authenticates nobody, so this is
+# the whole of the access control: a request passes only with `Authorization: Bearer <key>`,
+# where <key> is the content of the Swarm secret mounted at /run/secrets/api_key (read on every
+# request, trailing newline stripped). LISTEN_PORT and OLLAMA_UPSTREAM come from the service's
+# environment.
+#
+# The comparison is a CEL equality on purpose. Caddy's `header` matcher treats a `*` at either
+# end of the expanded value as a wildcard, so a key ending in `*` would become a prefix match.
+# A secret that cannot be read makes the expression error, which never matches: 500, not a
+# pass-through.
+#
+# Editing this file changes the Swarm config, which is immutable: bump the chart version with
+# it (CONTRIBUTING.md, "Rotation: a Swarm config is immutable").
+{
+	admin off
+	auto_https off
+}
+
+:{$LISTEN_PORT} {
+	@authorized expression `{http.request.header.Authorization} == "Bearer " + ph(req, "file./run/secrets/api_key")`
+
+	handle @authorized {
+		reverse_proxy {$OLLAMA_UPSTREAM} {
+			# Ollama forwards incoming headers to its cloud upstream when offline is false,
+			# so the key stops here.
+			header_up -Authorization
+			# Generation and pulls stream NDJSON; pass every chunk on as it arrives.
+			flush_interval -1
+		}
+	}
+
+	handle {
+		header WWW-Authenticate Bearer
+		respond 401
+	}
+}

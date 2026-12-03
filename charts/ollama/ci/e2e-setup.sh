@@ -3,8 +3,9 @@
 # e2e setup for the ollama chart. scripts/e2e-test.sh runs this BEFORE `swarmcli charts
 # install`, once per fixture:
 #   $1 = release name   $2 = chart directory   $3 = fixture case name
-# It provisions the external prerequisites swarmcli validates but never creates. Ollama has
-# no auth, so there is no secret to create. ci/e2e-teardown.sh removes everything created here.
+# It provisions the external prerequisites swarmcli validates but never creates: for the
+# auth.enabled fixtures, the gateway's key secret. ci/e2e-teardown.sh removes everything
+# created here.
 #
 # Idempotent: safe to re-run after a crashed run (every step tolerates "already exists").
 set -euo pipefail
@@ -27,6 +28,14 @@ docker network create --driver overlay --attachable traefik-public >/dev/null 2>
 if [ "$case" = "bind-mount" ]; then
   mkdir -p /tmp/ollama-e2e/data
   chmod -R 0777 /tmp/ollama-e2e
+fi
+
+# --- auth / edge fixtures (auth.enabled): the gateway's key, a throwaway that ci/e2e-check.sh
+# repeats. It ends in `*` on purpose: the wrong-key probe there then also proves the key is
+# compared exactly — Caddy's `header` matcher would read the trailing `*` as a wildcard and
+# accept any key it prefixes. -----------------------------------------------------------
+if [ "$case" = "auth" ] || [ "$case" = "edge" ]; then
+  printf '%s\n' 'e2e-ollama-key*' | docker secret create ollama_api_key - >/dev/null 2>&1 || true
 fi
 
 # --- edge fixture only: stand up the traefik chart as a REAL edge on traefik-public, so

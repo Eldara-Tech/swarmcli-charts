@@ -3,6 +3,46 @@
 {{- if and .Values.persistence.enabled (not .Values.persistence.volumePath) (contains "/" .Values.persistence.volumeName) -}}
 {{- fail "persistence.volumeName is a Docker named-volume name and cannot contain '/'. To store models under a host directory, set persistence.volumePath instead." -}}
 {{- end -}}
+{{- $keyless := .Values.auth.keylessNetwork -}}
+{{- if and .Values.auth.enabled $keyless.enabled (eq $keyless.name .Values.exposure.network) -}}
+{{- fail (printf "auth.keylessNetwork.name %q is exposure.network: every service on it reaches Ollama without the key, and the edge proxy shares that overlay with every stack it routes. Give the keyless network a name of its own." $keyless.name) -}}
+{{- end -}}
+
+{{- /* The published port and the deploy labels belong to whichever service faces callers:
+       ollama itself, or the gateway when auth.enabled. */ -}}
+{{- define "ollama.ports" }}
+    ports:
+      - target: {{ .Values.service.port }}
+        published: {{ .Values.publish.port }}
+        protocol: tcp
+        mode: {{ .Values.publish.mode }}
+{{- end }}
+
+{{- define "ollama.labels" }}
+{{- if or (eq .mode "traefik") .Values.labels }}
+      labels:
+{{- if eq .mode "traefik" }}
+        - "traefik.enable=true"
+        - "traefik.swarm.network={{ .Values.exposure.network }}"
+        - "traefik.constraint-label={{ .Values.traefik.constraintLabel }}"
+        # HTTP router
+        - "traefik.http.routers.{{ .router }}-http.rule=Host(`{{ .Values.ingress.host }}`)"
+        - "traefik.http.routers.{{ .router }}-http.entrypoints={{ .Values.traefik.entrypoints.http }}"
+{{- if .Values.ingress.tls }}
+        # Redirect plain HTTP to HTTPS, then terminate TLS on the HTTPS router.
+        - "traefik.http.routers.{{ .router }}-http.middlewares={{ .Values.traefik.redirectMiddleware }}"
+        - "traefik.http.routers.{{ .router }}-https.rule=Host(`{{ .Values.ingress.host }}`)"
+        - "traefik.http.routers.{{ .router }}-https.entrypoints={{ .Values.traefik.entrypoints.https }}"
+        - "traefik.http.routers.{{ .router }}-https.tls=true"
+        - "traefik.http.routers.{{ .router }}-https.tls.certresolver={{ .Values.traefik.certResolver }}"
+{{- end }}
+        - "traefik.http.services.{{ .router }}.loadbalancer.server.port={{ .Values.service.port }}"
+{{- end }}
+{{- range $key, $val := .Values.labels }}
+        - "{{ $key }}={{ $val }}"
+{{- end }}
+{{- end }}
+{{- end -}}
 version: "3.9"
 
 {{- /* Exposure mode drives networks, ports, labels and the public scheme. */}}
@@ -11,25 +51,35 @@ version: "3.9"
 {{- $proxied := or (eq $mode "traefik") (eq $mode "none") }}
 {{- $nets := list }}
 {{- if $proxied }}{{ $nets = append $nets .Values.exposure.network }}{{- end }}
+{{- /* auth.enabled puts the gateway in front: it takes the published port, the Traefik labels
+       and exposure.network, and Ollama keeps only the stack's internal network, so nothing on
+       a shared network reaches it without the key. */}}
+{{- $auth := .Values.auth.enabled }}
+{{- $ollamaNets := ternary (list) $nets $auth }}
+{{- $extNets := $nets }}
+{{- /* auth.keylessNetwork: Ollama itself also joins that overlay, so stacks on it skip the key.
+       Listing any network takes a service off the stack default unless it is listed too, and
+       the stack default is where the gateway reaches Ollama. */}}
+{{- if and $auth $keyless.enabled }}
+{{-   $ollamaNets = list "default" $keyless.name }}
+{{-   $extNets = append $nets $keyless.name }}
+{{- end }}
+{{- $front := dict "Values" .Values "router" $router "mode" $mode }}
 
 services:
 
   ollama:
     image: {{ .Values.image.repository }}:{{ if .Values.image.tag }}{{ .Values.image.tag }}{{ else }}{{ .Chart.AppVersion }}{{ end }}
 
-{{- if $nets }}
+{{- if $ollamaNets }}
     networks:
-{{- range $nets }}
+{{- range $ollamaNets }}
       - {{ . }}
 {{- end }}
 {{- end }}
 
-{{- if eq $mode "published" }}
-    ports:
-      - target: {{ .Values.service.port }}
-        published: {{ .Values.publish.port }}
-        protocol: tcp
-        mode: {{ .Values.publish.mode }}
+{{- if and (eq $mode "published") (not $auth) }}
+{{- template "ollama.ports" . }}
 {{- end }}
 
 {{- if .Values.persistence.enabled }}
@@ -121,34 +171,55 @@ services:
 {{- end }}
       restart_policy:
         condition: any
-{{- if or (eq $mode "traefik") .Values.labels }}
-      labels:
-{{- if eq $mode "traefik" }}
-        - "traefik.enable=true"
-        - "traefik.swarm.network={{ .Values.exposure.network }}"
-        - "traefik.constraint-label={{ .Values.traefik.constraintLabel }}"
-        # HTTP router
-        - "traefik.http.routers.{{ $router }}-http.rule=Host(`{{ .Values.ingress.host }}`)"
-        - "traefik.http.routers.{{ $router }}-http.entrypoints={{ .Values.traefik.entrypoints.http }}"
-{{- if .Values.ingress.tls }}
-        # Redirect plain HTTP to HTTPS, then terminate TLS on the HTTPS router.
-        - "traefik.http.routers.{{ $router }}-http.middlewares={{ .Values.traefik.redirectMiddleware }}"
-        - "traefik.http.routers.{{ $router }}-https.rule=Host(`{{ .Values.ingress.host }}`)"
-        - "traefik.http.routers.{{ $router }}-https.entrypoints={{ .Values.traefik.entrypoints.https }}"
-        - "traefik.http.routers.{{ $router }}-https.tls=true"
-        - "traefik.http.routers.{{ $router }}-https.tls.certresolver={{ .Values.traefik.certResolver }}"
+{{- if not $auth }}
+{{- template "ollama.labels" $front }}
 {{- end }}
-        - "traefik.http.services.{{ $router }}.loadbalancer.server.port={{ .Values.service.port }}"
+
+{{- /* API-key gateway (auth.enabled): Caddy answers 401 unless a request carries
+       `Authorization: Bearer <key>` matching the secret, strips that header and streams the
+       request on to Ollama (files/Caddyfile). It dials Ollama by FULL service name: on a shared
+       overlay a short name such as `ollama` can resolve to another stack's service. */}}
+{{- if $auth }}
+
+  gateway:
+    image: {{ .Values.auth.image }}
+    networks:
+      - default
+{{- range $nets }}
+      - {{ . }}
 {{- end }}
-{{- range $key, $val := .Values.labels }}
-        - "{{ $key }}={{ $val }}"
+{{- if eq $mode "published" }}
+{{- template "ollama.ports" . }}
 {{- end }}
+    environment:
+      LISTEN_PORT: {{ .Values.service.port | quote }}
+      OLLAMA_UPSTREAM: {{ printf "%s_ollama:%v" .Release.Name .Values.service.port | quote }}
+    configs:
+      - source: gateway-caddyfile
+        target: /etc/caddy/Caddyfile
+    secrets:
+      - source: {{ .Values.auth.secretName }}
+        target: api_key
+    deploy:
+      replicas: 1
+{{- /* Ollama's own constraints, data-node pin included: the gateway runs beside it, so a
+       publish.mode host port stays on the node it was always on. */}}
+{{- if $constraints }}
+      placement:
+        constraints:
+{{- range $constraints }}
+          - {{ . }}
+{{- end }}
+{{- end }}
+      restart_policy:
+        condition: any
+{{- template "ollama.labels" $front }}
 {{- end }}
 
 {{- /* Opt-in model preload: a one-shot init service waits for the API, then POST /api/pulls
        each model so the stack comes up with models present. It shares ollama's network(s)
-       ($nets) — in published mode both land on the stack's default overlay, in traefik/none
-       modes both sit on exposure.network — and reaches the server by its stack-local name
+       ($ollamaNets) — the stack's default overlay in published mode or with auth.enabled,
+       otherwise exposure.network — and reaches the server by its stack-local name
        `ollama`. restart_policy condition:none => runs once and does not restart. */}}
 {{- if .Values.models }}
 {{- $port := .Values.service.port }}
@@ -160,9 +231,9 @@ services:
 {{- $parts = append $parts "echo 'all models ready.';" }}
   model-init:
     image: {{ .Values.modelInitImage }}
-{{- if $nets }}
+{{- if $ollamaNets }}
     networks:
-{{- range $nets }}
+{{- range $ollamaNets }}
       - {{ . }}
 {{- end }}
 {{- end }}
@@ -182,10 +253,22 @@ volumes:
   {{ .Values.persistence.volumeName }}: {}
 {{- end }}
 
-{{- if $nets }}
+{{- if $auth }}
+
+configs:
+  gateway-caddyfile:
+    name: "{{ .Release.Name }}_gateway-caddyfile_{{ .Chart.Version }}"
+    file: files/Caddyfile
+
+secrets:
+  {{ .Values.auth.secretName }}:
+    external: true
+{{- end }}
+
+{{- if $extNets }}
 
 networks:
-{{- range $nets }}
+{{- range $extNets }}
   {{ . }}:
     external: true
 {{- end }}

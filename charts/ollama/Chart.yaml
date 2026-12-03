@@ -6,8 +6,9 @@ version: 0.2.0
 # renovate: image=ollama/ollama
 appVersion: "0.40.18"
 # Oldest swarmcli whose chart engine renders this chart; verified by
-# scripts/floor-check.sh against a real binary of that version.
-swarmcliVersion: ">= 1.11.0"
+# scripts/floor-check.sh against a real binary of that version. 1.13.0 is the first that reads
+# a chart's files/ (the gateway's Caddyfile, auth.enabled).
+swarmcliVersion: ">= 1.13.0"
 maintainers:
   - name: Eldara
     url: https://github.com/Eldara-Tech
