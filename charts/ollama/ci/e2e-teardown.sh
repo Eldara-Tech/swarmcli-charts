@@ -18,6 +18,9 @@ node="$(docker node ls --format '{{.ID}} {{.Self}}' 2>/dev/null | awk '$2=="true
 # bind-mount fixture: remove the host dir.
 [ "$case" = "bind-mount" ] && rm -rf /tmp/ollama-e2e 2>/dev/null || true
 
+# auth / edge fixtures: the gateway's key secret.
+docker secret rm ollama_api_key >/dev/null 2>&1 || true
+
 # edge fixture: tear down the traefik edge (leaves the shared traefik-public overlay).
 if [ "$case" = "edge" ]; then
   . "$dir/../../scripts/e2e-edge/traefik-edge.sh"

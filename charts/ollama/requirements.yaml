@@ -17,5 +17,8 @@ networks:
     attachable: true
     autoCreate: false
     description: "Shared ingress overlay the reverse proxy publishes routes on (traefik & none modes); provisioned by the traefik chart/operator (never created here)"
-secrets: []
+# Referenced only while auth.enabled; declared always, so its name is never empty.
+secrets:
+  - name: "{{ .Values.auth.secretName }}"
+    description: "API key the gateway requires as `Authorization: Bearer <key>` (auth.enabled): openssl rand -hex 32 | docker secret create <name> -"
 configs: []

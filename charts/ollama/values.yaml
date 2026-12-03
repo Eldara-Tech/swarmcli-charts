@@ -8,7 +8,8 @@
 # Exposure is pluggable (see exposure.mode): publish the API port directly (default — a
 # local box is reachable at :11434 immediately), front it with the in-repo Traefik chart,
 # or expose nothing and sit on a shared overlay for your own reverse proxy / for other
-# stacks (e.g. an OpenClaw gateway) to dial ollama:11434 by service name.
+# stacks (e.g. an OpenClaw gateway) to dial ollama:11434 by service name. Ollama has no
+# authentication of its own; auth.enabled puts an API-key gateway in front of it.
 #
 # GPU is opt-in (gpu.enabled). Docker Swarm schedules GPUs via "generic resources", NOT
 # the `--gpus` / `deploy.resources.reservations.devices` form (that Compose form is a
@@ -45,14 +46,37 @@ persistence:
 # How the Ollama API is exposed:
 #   published - publish the API port on the Swarm directly (default; plain HTTP). Reachable
 #               at <host>:<publish.port>. Ollama has NO auth — only publish on a trusted
-#               network, or front it with your own TLS/auth.
+#               network, or turn on auth.enabled.
 #   traefik   - Traefik deploy labels on exposure.network. TLS at the edge. Still no app
-#               auth, so add a Traefik auth middleware if it faces anything untrusted.
+#               auth, so turn on auth.enabled if it faces anything untrusted.
 #   none      - no port, no labels; sits on exposure.network so your own reverse proxy or
 #               other stacks reach it as ollama:<service.port>.
+# With auth.enabled the gateway service takes Ollama's place in every mode.
 exposure:
   mode: published
   network: traefik-public   # external overlay the edge proxy lives on (traefik & none)
+
+# API-key protection (opt-in). Ollama authenticates nobody, so anything that reaches it can
+# run, pull and delete models. enabled:true adds a `gateway` service (Caddy) that answers 401
+# unless a request carries `Authorization: Bearer <key>` — what the API-key field of Open
+# WebUI, OpenClaw, Continue or an OpenAI SDK sends — strips that header, and streams the
+# request on to Ollama. The gateway takes over the published port, the Traefik labels and
+# exposure.network; Ollama keeps only the stack's internal network, so in-swarm clients need
+# the key too and dial <release>_gateway:<service.port>. The key is an EXTERNAL Swarm secret:
+#   openssl rand -hex 32 | docker secret create ollama_api_key -
+# In published mode the port changes hands and Swarm creates the gateway before it updates
+# ollama, so on an existing release free it first:
+#   docker service update --publish-rm <publish.port> <release>_ollama
+# Turning auth off again leaves the gateway running (an upgrade never removes a service):
+# `docker service rm <release>_gateway` before that upgrade, or its port and Traefik routers
+# collide with Ollama's.
+auth:
+  enabled: false
+  # Swarm secret holding the key. Always a real name: requirements.yaml declares it even
+  # while auth is off.
+  secretName: ollama_api_key
+  # Image for the gateway. Kept fresh by Renovate.
+  image: caddy:2.11.9-alpine
 
 # Public-facing address for proxied modes. host drives the Traefik Host() rule; tls selects
 # the public scheme (https/http). Unused in published mode.
@@ -89,7 +113,8 @@ publish:
 service:
   port: 11434
 
-# Extra scheduling constraints, always applied (independent of the persistence pin).
+# Extra scheduling constraints, always applied (independent of the persistence pin), to the
+# gateway as well when auth.enabled.
 placement:
   constraints: []
 
@@ -146,5 +171,6 @@ healthcheck:
   # after the window does not fail the deploy. Raise it if you raise the values above.
   monitor: 3m
 
-# Extra deploy labels (key: value), merged after any Traefik router labels.
+# Extra deploy labels (key: value), merged after any Traefik router labels, on the service
+# that carries them: the gateway when auth.enabled, ollama otherwise.
 labels: {}
