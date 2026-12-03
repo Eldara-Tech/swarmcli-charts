@@ -134,6 +134,18 @@ include:
   # the GPU assertion is a render check in charts.yml via ci/render-check.sh). The large
   # ollama/ollama image pull needs the 10m budget.
   - { chart: ollama,        cases: "default ephemeral none edge auth",                                               timeout: 10m }
+  # open-webui: the single shape. ci/e2e-setup.sh stands up PostgreSQL with a password that only
+  # a percent-encoded URL survives (postgres), a stub OpenID provider (oidc), a mock Ollama on
+  # its own overlay (backend) and the traefik edge (edge); `metrics` scrapes the collector from
+  # the monitoring overlay and runs promtool on the alert rules. Excludes bind-mount (a bind
+  # mount hides the image's embedding model, so it downloads from Hugging Face) and none
+  # (covered by charts.yml); both still run in local `make e2e`. scaled-external is render-only.
+  # The ~1.6 GB image and its first-start migrations need the 12m budget.
+  - { chart: open-webui,    cases: "default ephemeral published postgres oidc backend edge metrics",                timeout: 12m }
+  # open-webui scaled, a job of its own: two replicas on a pgvector PostgreSQL, SeaweedFS S3 and
+  # the embedded Redis. ci/e2e-check.sh proves only slot 1 migrated, and that a session and a
+  # file made through one task are served by the other.
+  - { chart: open-webui,    name: "open-webui scaled", cases: "scaled",                                             timeout: 15m }
   # superset: the cheap subset. Every fixture needs the full backend (ci/e2e-setup.sh
   # stands up postgres + redis + the secrets), and each one deploys FOUR services off a
   # ~320 MB image that then pip-installs its DB driver and waits for alembic migrations —

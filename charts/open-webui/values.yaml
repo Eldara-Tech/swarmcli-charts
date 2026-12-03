@@ -128,7 +128,9 @@ vectorDb:
 storage:
   provider: local
   s3:
-    endpointUrl: http://rustfs_rustfs:9000
+    # The rustfs chart's alias for a release named rustfs (http://<release>-rustfs:9000). Not
+    # the <release>_rustfs service name: boto3 refuses a host name containing '_'.
+    endpointUrl: http://rustfs-rustfs:9000
     bucket: open-webui
     region: us-east-1
     # S3_ADDRESSING_STYLE. path suits in-swarm stores (RustFS, SeaweedFS). auto leaves the
