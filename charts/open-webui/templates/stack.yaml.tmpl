@@ -77,11 +77,12 @@ version: "3.9"
 {{- if $pg }}{{ $networks = append $networks .Values.database.postgres.network }}{{- end }}
 {{- if $s3 }}{{ $networks = append $networks .Values.storage.s3.network }}{{- end }}
 {{- if eq $redisMode "external" }}{{ $networks = append $networks .Values.redis.network }}{{- end }}
+{{- range .Values.extraNetworks }}{{ $networks = append $networks . }}{{- end }}
 {{- $networks = $networks | uniq }}
 {{- /* Everything on metrics.network reaches every port of what joins it, so Open WebUI never does:
        only the collector does. */}}
 {{- if and $metrics (has .Values.metrics.network $networks) }}
-{{-   fail (printf "metrics.network (%q) is also one of Open WebUI's own networks (exposure, backend, web search, database, S3 or Redis): only the metrics collector may join it" .Values.metrics.network) }}
+{{-   fail (printf "metrics.network (%q) is also one of Open WebUI's own networks (exposure, backend, web search, database, S3, Redis or extraNetworks): only the metrics collector may join it" .Values.metrics.network) }}
 {{- end }}
 
 {{- $secrets := list .Values.secretKey.secretName }}

@@ -29,8 +29,8 @@ case "$case" in
     ;;
 esac
 # The overlays this hook owns. One can linger "in use" for a moment after its service goes.
-for net in owui-e2e-s3 owui-e2e-backend owui-e2e-search; do
-  case "$case/$net" in scaled/owui-e2e-s3|upgrade/owui-e2e-s3|backend/owui-e2e-backend|backend/owui-e2e-search) ;; *) continue ;; esac
+for net in owui-e2e-s3 owui-e2e-backend owui-e2e-search owui-e2e-extra-a owui-e2e-extra-b; do
+  case "$case/$net" in scaled/owui-e2e-s3|upgrade/owui-e2e-s3|backend/*) ;; *) continue ;; esac
   for _ in $(seq 1 10); do
     docker network rm "$net" >/dev/null 2>&1 && break
     sleep 1

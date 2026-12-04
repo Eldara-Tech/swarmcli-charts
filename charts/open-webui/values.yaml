@@ -268,6 +268,12 @@ metrics:
     limits:
       memory: "256M"
 
+# Extra EXTERNAL overlays Open WebUI joins, to reach services by name that the values above do
+# not cover. The ones those values name (database.postgres.network, redis.network,
+# storage.s3.network, backend.network, webSearch.network) are joined on their own. Each must
+# exist already: none is created here (requirements.yaml, autoCreate: false).
+extraNetworks: []
+
 # Extra environment variables, merged LAST so they override what the chart sets in the service's
 # environment. Open WebUI has hundreds of settings
 # (https://docs.openwebui.com/reference/env-configuration); this is the way in for all of them,

@@ -64,7 +64,7 @@ swarmcli charts install open-webui swarmcli-charts/open-webui \
 - `backend.enabled` attaches Open WebUI to `backend.network`, `ollama-internal` by default.
   That is the overlay the ollama chart's `auth.keylessNetwork` creates, where Ollama answers
   without its key at `http://<release>_ollama:11434`. Name any other overlay your servers sit
-  on. Servers outside the swarm need no network.
+  on, and list more in `extraNetworks`. Servers outside the swarm need no network.
 - An Ollama release that publishes its port, or routes through Traefik, without the API-key
   gateway is reachable at its URL as well. Behind the gateway, add the connection's key in
   Open WebUI's admin panel (*Settings → Connections*).
@@ -482,6 +482,7 @@ puts on every target. Another Prometheus needs the same relabelling of
 | `metrics.image.repository` / `.tag` | `otel/opentelemetry-collector` / pinned in `values.yaml` | Collector image |
 | `metrics.network` | `monitoring` | Overlay Prometheus scrapes on |
 | `metrics.resources.limits.memory` | `256M` | Collector memory limit |
+| `extraNetworks` | `[]` | More existing overlays to join, to reach services the other `*.network` values do not cover; never created |
 | `extraEnv` | `{}` | Extra environment, overriding the chart's, except what the launch wrapper exports (`DATABASE_URL`, `REDIS_URL` with a password, the S3 keys, `OPENAI_API_KEYS`, `OAUTH_CLIENT_SECRET`, `WEBUI_ADMIN_PASSWORD`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`) |
 | `placement.constraints` | `[]` | Extra scheduling constraints |
 | `resources.limits.memory` / `reservations.memory` | `""` | Per-task memory limit / reservation |

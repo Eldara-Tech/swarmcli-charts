@@ -17,8 +17,9 @@
 #   oidc      the login redirects to the stub provider, over https from a private CA, with the
 #             configured client id; aiohttp, httpx and requests all trust that CA; and the
 #             client secret reached PID 1 without appearing in `docker inspect`;
-#   backend   Open WebUI lists the mock Ollama's model, which it fetched over the overlay, and a
-#             web search returns the mock SearXNG's result, over the other overlay;
+#   backend   Open WebUI lists the mock Ollama's model, which it fetched over the overlay, a web
+#             search returns the mock SearXNG's result, over the other overlay, and the task is
+#             attached to both extraNetworks overlays;
 #   edge      a request routes through a real Traefik edge;
 #   metrics   the collector, scraped from monitoring, serves Open WebUI's series, and the alert
 #             rules pass promtool;
@@ -235,6 +236,11 @@ if [ "$case" = "backend" ]; then
   grep -F 'MOCK-SEARXNG GET /search?q=swarm&format=json' <<<"$logs" >/dev/null \
     || die "the mock SearXNG never saw Open WebUI's JSON search: $logs"
   echo "  backend: a web search returns the result Open WebUI fetched from the mock SearXNG"
+  attached="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{"\n"}}{{end}}' "$a")"
+  for net in owui-e2e-extra-a owui-e2e-extra-b; do
+    grep -xF "$net" <<<"$attached" >/dev/null || die "the task is not attached to extraNetworks' $net: $(tr '\n' ' ' <<<"$attached")"
+  done
+  echo "  backend: the task is attached to both extraNetworks overlays"
 fi
 
 if [ "$case" = "edge" ]; then

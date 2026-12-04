@@ -10,7 +10,8 @@
 #   2. every task is replaced at once, stop-first (two versions must never share a database);
 #   3. the data-node pin travels with the volume;
 #   4. a connection whose URL list is empty is switched off, not left at upstream's default;
-#      web search is SearXNG on its overlay, only when enabled;
+#      web search is SearXNG on its overlay, only when enabled; every extraNetworks overlay is
+#      joined and declared external;
 #   5. OIDC and metrics settings render only when enabled, and the metrics collector carries
 #      exactly the two discovery labels while Open WebUI stays off the monitoring overlay;
 #   6. with PostgreSQL, only the task in slot 1 migrates, and the others wait for it;
@@ -88,6 +89,17 @@ if [ "$case" = "backend" ]; then
 else
   [ "$ws" = "||" ] || note "$case: web search renders as '$ws' although webSearch.enabled is false"
   grep -Fx searxng-net <<<"$app_nets" >/dev/null && note "$case: Open WebUI joins searxng-net although webSearch.enabled is false"
+fi
+
+# 4c. extraNetworks: the backend fixture's two overlays, joined and external.
+extra_nets="$(grep -E '^owui-e2e-extra-' <<<"$app_nets" | tr '\n' ',' || true)"
+if [ "$case" = "backend" ]; then
+  [ "$extra_nets" = "owui-e2e-extra-a,owui-e2e-extra-b," ] || note "$case: Open WebUI joins extraNetworks '$extra_nets', expected owui-e2e-extra-a and -b"
+  for n in owui-e2e-extra-a owui-e2e-extra-b; do
+    [ "$(yq -r ".networks[\"$n\"].external // false" "$out")" = "true" ] || note "$case: $n is not declared external"
+  done
+else
+  [ -z "$extra_nets" ] || note "$case: Open WebUI joins '$extra_nets' although extraNetworks is empty"
 fi
 
 # 5a. OIDC only when enabled.
@@ -227,6 +239,7 @@ refused "openai.apiKey.enabled needs at least one openai.baseUrls entry" --set o
 refused "extraEnv: ENABLE_OTEL is set by the chart while metrics.enabled" --set metrics.enabled=true --set extraEnv.ENABLE_OTEL=false
 refused "persistence.volumeName is a Docker named-volume name" --set persistence.volumeName=a/b
 refused "is also one of Open WebUI's own networks" --set metrics.enabled=true --set metrics.network=traefik-public
+refused "is also one of Open WebUI's own networks" --set metrics.enabled=true --set 'extraNetworks={monitoring}'
 refused "admin.email is required when admin.enabled=true" --set admin.enabled=true
 refused "must be an absolute http:// or https:// URL" --set webuiUrl=open-webui.example.com
 # A webuiUrl with a port and a path: the origin keeps the port and drops the path.

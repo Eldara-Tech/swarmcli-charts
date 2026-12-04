@@ -254,6 +254,10 @@
       },
       "required": ["enabled", "image", "network", "resources"]
     },
+    "extraNetworks": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
     "extraEnv": {
       "type": "object",
       "additionalProperties": { "type": ["string", "number", "boolean"] }

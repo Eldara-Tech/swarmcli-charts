@@ -314,7 +314,8 @@ Charts shipping these hooks today — `scripts/lint.sh` requires every chart wit
   for `postgres`; a stub OpenID provider (`owui-e2e-idp`) over https, with its private CA as the
   `open_webui_ca_bundle` config, for `oidc`; a mock Ollama (`owui-e2e-mock-ollama`,
   `ci/mock-ollama.js`) on `owui-e2e-backend` and a mock SearXNG (`owui-e2e-mock-searxng`,
-  `ci/mock-searxng.js`) on `owui-e2e-search` for `backend`; the traefik edge for `edge`; and for
+  `ci/mock-searxng.js`) on `owui-e2e-search` and the `extraNetworks` overlays
+  (`owui-e2e-extra-a`/`-b`) for `backend`; the traefik edge for `edge`; and for
   `scaled` and `upgrade` a pgvector PostgreSQL (`owui-e2e-pgvector`, a plain owner role with the
   extension created by the superuser, as the README says) plus SeaweedFS (`owui-e2e-s3`) with
   the bucket created. `default`'s check backs up to the `owui-e2e-backup` volume, and `upgrade`'s
