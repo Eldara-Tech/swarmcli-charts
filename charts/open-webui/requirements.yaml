@@ -17,6 +17,11 @@ networks:
     attachable: true
     autoCreate: false
     description: "backend.enabled only - overlay the inference backends (Ollama, vLLM) are reachable on, e.g. the ollama chart's auth.keylessNetwork"
+  - name: "{{ .Values.webSearch.network }}"
+    driver: overlay
+    attachable: true
+    autoCreate: false
+    description: "webSearch.enabled only - overlay SearXNG is reachable on, e.g. the searxng chart's network.name"
   - name: "{{ .Values.database.postgres.network }}"
     driver: overlay
     attachable: true

@@ -136,9 +136,10 @@ include:
   - { chart: ollama,        cases: "default ephemeral none edge auth",                                               timeout: 10m }
   # open-webui: the single shape. ci/e2e-setup.sh stands up PostgreSQL with a password that only
   # a percent-encoded URL survives (postgres), a stub OpenID provider over https from a private
-  # CA (oidc), a mock Ollama on its own overlay (backend) and the traefik edge (edge); `default`
-  # runs the README's backup and restore and checks CORS; `metrics` scrapes the collector from
-  # the monitoring overlay and runs promtool on the alert rules. Excludes bind-mount (a bind
+  # CA (oidc), a mock Ollama and a mock SearXNG on overlays of their own (backend) and the
+  # traefik edge (edge); `default` runs the README's backup and restore and checks CORS;
+  # `metrics` scrapes the collector from the monitoring overlay and runs promtool on the alert
+  # rules. Excludes bind-mount (a bind
   # mount hides the image's embedding model, so it downloads from Hugging Face) and none
   # (covered by charts.yml); both still run in local `make e2e`. scaled-external is render-only.
   # The ~1.6 GB image and its first-start migrations need the 12m budget.

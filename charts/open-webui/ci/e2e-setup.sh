@@ -14,7 +14,8 @@
 #   * oidc: a stub OpenID provider (owui-e2e-idp) on traefik-public, over https with a
 #     certificate from a private CA generated here, and that CA as the open_webui_ca_bundle
 #     Swarm config;
-#   * backend: a mock Ollama (owui-e2e-mock-ollama, ci/mock-ollama.js) on owui-e2e-backend;
+#   * backend: a mock Ollama (owui-e2e-mock-ollama, ci/mock-ollama.js) on owui-e2e-backend,
+#     and a mock SearXNG (owui-e2e-mock-searxng, ci/mock-searxng.js) on owui-e2e-search;
 #   * edge: the traefik chart as a real edge (scripts/e2e-edge/traefik-edge.sh);
 #   * bind-mount: the host directory.
 # ci/e2e-teardown.sh removes everything created here except the shared traefik-public.
@@ -181,7 +182,14 @@ if [ "$case" = "backend" ]; then
   docker config create owui-e2e-mock-ollama "$dir/ci/mock-ollama.js" >/dev/null
   docker service create --detach --name owui-e2e-mock-ollama --network owui-e2e-backend \
     --config source=owui-e2e-mock-ollama,target=/mock.js node:22-alpine node /mock.js >/dev/null
+  docker network create --driver overlay --attachable owui-e2e-search >/dev/null 2>&1 || true
+  docker service rm owui-e2e-mock-searxng >/dev/null 2>&1 || true
+  docker config rm owui-e2e-mock-searxng >/dev/null 2>&1 || true
+  docker config create owui-e2e-mock-searxng "$dir/ci/mock-searxng.js" >/dev/null
+  docker service create --detach --name owui-e2e-mock-searxng --network owui-e2e-search \
+    --config source=owui-e2e-mock-searxng,target=/mock.js node:22-alpine node /mock.js >/dev/null
   wait_running owui-e2e-mock-ollama
+  wait_running owui-e2e-mock-searxng
 fi
 
 if [ "$case" = "edge" ]; then

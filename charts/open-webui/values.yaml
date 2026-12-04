@@ -17,8 +17,8 @@
 # launch wrapper, so no plaintext lands in the compose file or in `docker inspect`.
 #
 # Several settings are written to Open WebUI's database on first start, after which the
-# database wins and the environment is ignored: the backend URLs (ollama.*, openai.*) and
-# webuiUrl among them. Change those in the admin panel once the release exists (README §
+# database wins and the environment is ignored: the backend URLs (ollama.*, openai.*),
+# webSearch.* and webuiUrl among them. Change those in the admin panel once the release exists (README §
 # "Settings that apply on first start only").
 
 image:
@@ -79,11 +79,14 @@ ingress:
   host: open-webui.example.com
   tls: true
 
-# WEBUI_URL, the URL users reach Open WebUI at. "" => derived from ingress.host and
-# ingress.tls (with publish.port in published mode). WEBUI_URL itself applies on first start
-# only. Two settings follow it on every start: Open WebUI accepts cross-origin requests and
-# websocket connections only from its origin (CORS_ALLOW_ORIGIN), so a browser on any other
-# hostname loses the websocket chats stream over; and with https its session cookies are Secure
+# WEBUI_URL, the URL users reach Open WebUI at. "" derives it from ingress.host and ingress.tls
+# (plus publish.port in published mode), which is right in traefik mode. Set it when users reach
+# Open WebUI through a proxy of your own on another scheme or port, e.g. https://chat.example.com
+# behind your TLS load balancer in published mode, where the derived URL would be
+# http://chat.example.com:3000. WEBUI_URL itself applies on first start only. Two settings
+# follow it on every start: Open WebUI accepts cross-origin requests and websocket connections
+# only from its origin (CORS_ALLOW_ORIGIN), so a browser on any other hostname loses the
+# websocket chats stream over; and with https its session cookies are Secure
 # (WEBUI_SESSION_COOKIE_SECURE).
 webuiUrl: ""
 
@@ -205,6 +208,14 @@ openai:
   apiKey:
     enabled: false
     secretName: open_webui_openai_api_key
+
+# Web search through SearXNG, e.g. the searxng chart, whose JSON output Open WebUI calls at
+# <searxngUrl>/search. network is the overlay SearXNG is reachable on (the searxng chart's
+# network.name). Applies on first start only.
+webSearch:
+  enabled: false
+  searxngUrl: http://searxng_searxng:8080
+  network: searxng-net
 
 # Single sign-on through an OpenID Connect provider (Keycloak, Authentik, ...). Register
 # <WEBUI_URL>/oauth/oidc/callback as the redirect URI. These are read on every start.

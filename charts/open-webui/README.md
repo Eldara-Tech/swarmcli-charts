@@ -73,6 +73,24 @@ swarmcli charts install open-webui swarmcli-charts/open-webui \
 - `openai.apiKey` is sent to every URL in `openai.baseUrls`. Servers that need different keys
   are configured in the admin panel.
 
+## Web search
+
+Open WebUI searches the web through [SearXNG](../searxng)'s JSON output. With the searxng
+chart installed as `searxng`, internal-only on its `searxng-net` overlay:
+
+```bash
+swarmcli charts install open-webui swarmcli-charts/open-webui --set webSearch.enabled=true
+```
+
+- `webSearch.enabled` attaches Open WebUI to `webSearch.network` (`searxng-net`) and sets
+  `ENABLE_WEB_SEARCH`, `WEB_SEARCH_ENGINE=searxng` and `SEARXNG_QUERY_URL` to
+  `<webSearch.searxngUrl>/search`. The default URL, `http://searxng_searxng:8080`, is the
+  searxng chart's service under the release name `searxng`.
+- These apply on first start only ([below](#settings-that-apply-on-first-start-only)).
+- Another SearXNG must have `json` in its `search.formats`, or it answers Open WebUI with 403.
+  With the searxng chart's limiter on, add `searxng-net`'s subnet to its `limiter.passIps`, or
+  Open WebUI's requests, which carry no browser headers, are refused.
+
 ## Settings that apply on first start only
 
 On its first start Open WebUI copies many settings from the environment into its database,
@@ -80,6 +98,7 @@ and from then on the database wins. Changing these values on an existing release
 nothing; change them in the admin panel instead:
 
 - `ollama.baseUrls`, `openai.baseUrls` and whether each connection is on (the API key too);
+- `webSearch.*`, apart from the network it joins;
 - `webuiUrl` itself, though the CORS origin and the cookie flag derived from it
   ([Exposure](#exposure)) follow it on every start;
 - anything in `extraEnv` that Open WebUI also shows in its admin panel, such as
@@ -447,6 +466,8 @@ puts on every target. Another Prometheus needs the same relabelling of
 | `ollama.baseUrls` | `[]` | Ollama URLs; empty switches Ollama off (first start only) |
 | `openai.baseUrls` | `[]` | OpenAI-compatible URLs, e.g. vLLM's `/v1`; empty switches it off (first start only) |
 | `openai.apiKey.enabled` / `.secretName` | `false` / `open_webui_openai_api_key` | Secret holding the key sent to every URL |
+| `webSearch.enabled` / `.network` | `false` / `searxng-net` | Search the web through SearXNG, and join the overlay it is on (first start only) |
+| `webSearch.searxngUrl` | `http://searxng_searxng:8080` | SearXNG's base URL; Open WebUI queries `<searxngUrl>/search` |
 | `oidc.enabled` | `false` | OpenID Connect login |
 | `oidc.providerUrl` | `""` | The provider's discovery document URL |
 | `oidc.clientId` | `""` | Client id |

@@ -73,6 +73,7 @@ version: "3.9"
 {{- $networks := list }}
 {{- if $proxied }}{{ $networks = append $networks .Values.exposure.network }}{{- end }}
 {{- if .Values.backend.enabled }}{{ $networks = append $networks .Values.backend.network }}{{- end }}
+{{- if .Values.webSearch.enabled }}{{ $networks = append $networks .Values.webSearch.network }}{{- end }}
 {{- if $pg }}{{ $networks = append $networks .Values.database.postgres.network }}{{- end }}
 {{- if $s3 }}{{ $networks = append $networks .Values.storage.s3.network }}{{- end }}
 {{- if eq $redisMode "external" }}{{ $networks = append $networks .Values.redis.network }}{{- end }}
@@ -80,7 +81,7 @@ version: "3.9"
 {{- /* Everything on metrics.network reaches every port of what joins it, so Open WebUI never does:
        only the collector does. */}}
 {{- if and $metrics (has .Values.metrics.network $networks) }}
-{{-   fail (printf "metrics.network (%q) is also one of Open WebUI's own networks (exposure, backend, database, S3 or Redis): only the metrics collector may join it" .Values.metrics.network) }}
+{{-   fail (printf "metrics.network (%q) is also one of Open WebUI's own networks (exposure, backend, web search, database, S3 or Redis): only the metrics collector may join it" .Values.metrics.network) }}
 {{- end }}
 
 {{- $secrets := list .Values.secretKey.secretName }}
@@ -172,6 +173,13 @@ version: "3.9"
 {{- end }}
 {{- with .Values.openai.baseUrls }}
 {{-   $env = mergeOverwrite $env (dict "OPENAI_API_BASE_URLS" (join ";" .)) }}
+{{- end }}
+{{- if .Values.webSearch.enabled }}
+{{-   $env = mergeOverwrite $env (dict
+        "ENABLE_WEB_SEARCH" "true"
+        "WEB_SEARCH_ENGINE" "searxng"
+        "SEARXNG_QUERY_URL" (printf "%s/search" (trimSuffix "/" .Values.webSearch.searxngUrl))
+) }}
 {{- end }}
 {{- if $s3 }}
 {{-   $env = mergeOverwrite $env (dict

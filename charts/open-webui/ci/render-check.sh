@@ -10,6 +10,7 @@
 #   2. every task is replaced at once, stop-first (two versions must never share a database);
 #   3. the data-node pin travels with the volume;
 #   4. a connection whose URL list is empty is switched off, not left at upstream's default;
+#      web search is SearXNG on its overlay, only when enabled;
 #   5. OIDC and metrics settings render only when enabled, and the metrics collector carries
 #      exactly the two discovery labels while Open WebUI stays off the monitoring overlay;
 #   6. with PostgreSQL, only the task in slot 1 migrates, and the others wait for it;
@@ -75,6 +76,18 @@ if [ "$case" = "scaled-external" ]; then
   # One key per URL, read from the secret, in the wrapper.
   grep -F 'k="$$(cat /run/secrets/open_webui_openai_api_key)"; export OPENAI_API_KEYS="$$k;$$k"' <<<"$cmd" >/dev/null \
     || note "$case: the wrapper does not export the OpenAI key once per URL: $cmd"
+fi
+
+# 4b. Web search only when enabled: SearXNG at <searxngUrl>/search, the fixture's trailing slash
+#     not doubled, on webSearch.network.
+ws="$(env_of ENABLE_WEB_SEARCH)|$(env_of WEB_SEARCH_ENGINE)|$(env_of SEARXNG_QUERY_URL)"
+if [ "$case" = "backend" ]; then
+  [ "$ws" = "true|searxng|http://owui-e2e-mock-searxng:8080/search" ] || note "$case: web search renders as '$ws'"
+  grep -Fx owui-e2e-search <<<"$app_nets" >/dev/null || note "$case: Open WebUI does not join webSearch.network"
+  [ "$(yq -r '.networks["owui-e2e-search"].external // false' "$out")" = "true" ] || note "$case: owui-e2e-search is not declared external"
+else
+  [ "$ws" = "||" ] || note "$case: web search renders as '$ws' although webSearch.enabled is false"
+  grep -Fx searxng-net <<<"$app_nets" >/dev/null && note "$case: Open WebUI joins searxng-net although webSearch.enabled is false"
 fi
 
 # 5a. OIDC only when enabled.

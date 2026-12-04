@@ -193,6 +193,15 @@
       },
       "required": ["baseUrls", "apiKey"]
     },
+    "webSearch": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "searxngUrl": { "type": "string", "minLength": 1 },
+        "network": { "type": "string", "minLength": 1 }
+      },
+      "required": ["enabled", "searxngUrl", "network"]
+    },
     "oidc": {
       "type": "object",
       "properties": {

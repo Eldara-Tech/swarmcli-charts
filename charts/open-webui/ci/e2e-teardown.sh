@@ -24,13 +24,13 @@ case "$case" in
     docker config rm open_webui_ca_bundle >/dev/null 2>&1 || true
     ;;
   backend)
-    docker service rm owui-e2e-mock-ollama >/dev/null 2>&1 || true
-    docker config rm owui-e2e-mock-ollama >/dev/null 2>&1 || true
+    docker service rm owui-e2e-mock-ollama owui-e2e-mock-searxng >/dev/null 2>&1 || true
+    docker config rm owui-e2e-mock-ollama owui-e2e-mock-searxng >/dev/null 2>&1 || true
     ;;
 esac
 # The overlays this hook owns. One can linger "in use" for a moment after its service goes.
-for net in owui-e2e-s3 owui-e2e-backend; do
-  case "$case/$net" in scaled/owui-e2e-s3|upgrade/owui-e2e-s3|backend/owui-e2e-backend) ;; *) continue ;; esac
+for net in owui-e2e-s3 owui-e2e-backend owui-e2e-search; do
+  case "$case/$net" in scaled/owui-e2e-s3|upgrade/owui-e2e-s3|backend/owui-e2e-backend|backend/owui-e2e-search) ;; *) continue ;; esac
   for _ in $(seq 1 10); do
     docker network rm "$net" >/dev/null 2>&1 && break
     sleep 1

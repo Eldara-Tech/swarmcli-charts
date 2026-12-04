@@ -17,7 +17,8 @@
 #   oidc      the login redirects to the stub provider, over https from a private CA, with the
 #             configured client id; aiohttp, httpx and requests all trust that CA; and the
 #             client secret reached PID 1 without appearing in `docker inspect`;
-#   backend   Open WebUI lists the mock Ollama's model, which it fetched over the overlay;
+#   backend   Open WebUI lists the mock Ollama's model, which it fetched over the overlay, and a
+#             web search returns the mock SearXNG's result, over the other overlay;
 #   edge      a request routes through a real Traefik edge;
 #   metrics   the collector, scraped from monitoring, serves Open WebUI's series, and the alert
 #             rules pass promtool;
@@ -225,6 +226,15 @@ if [ "$case" = "backend" ]; then
   logs="$(docker service logs owui-e2e-mock-ollama 2>&1)"
   grep -F 'MOCK-OLLAMA GET /api/tags' <<<"$logs" >/dev/null || die "the mock Ollama never saw GET /api/tags"
   echo "  backend: Open WebUI lists the model it fetched from the mock Ollama"
+  # webSearch: the search the chat's web search runs, as the admin.
+  got="$(api "$a" -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+    -d '{"queries":["swarm"]}' http://localhost:8080/api/v1/retrieval/process/web/search)"
+  json "$a" '.items[]?.title' <<<"$got" | grep -xF 'owui-e2e search result' >/dev/null \
+    || die "Open WebUI's web search did not return the mock SearXNG's result: $got"
+  logs="$(docker service logs owui-e2e-mock-searxng 2>&1)"
+  grep -F 'MOCK-SEARXNG GET /search?q=swarm&format=json' <<<"$logs" >/dev/null \
+    || die "the mock SearXNG never saw Open WebUI's JSON search: $logs"
+  echo "  backend: a web search returns the result Open WebUI fetched from the mock SearXNG"
 fi
 
 if [ "$case" = "edge" ]; then
