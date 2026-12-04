@@ -1,0 +1,6 @@
+# Host-path persistence: /app/backend/data bind-mounted from an absolute host path, which the
+# security scan flags as host-mount (acknowledged in Chart.yaml). A bind mount is not seeded
+# from the image, so Open WebUI downloads its embedding model on first start; ci/e2e-setup.sh
+# creates the directory. Local `make e2e` only: CI skips the download.
+persistence:
+  volumePath: /tmp/open-webui-e2e/data

@@ -1,0 +1,321 @@
+# open-webui chart default values.
+#
+# Open WebUI is a self-hosted chat front end for LLMs: it talks to Ollama and to any
+# OpenAI-compatible server (vLLM, llama.cpp, LiteLLM, ...) and serves its web app on port 8080.
+#
+# Two shapes, chosen by `replicas`:
+#   1 (default)  One task, pinned to the node holding its data volume. SQLite, the embedded
+#                Chroma vector store and uploaded files all live in that volume, so nothing
+#                else is needed. PostgreSQL, pgvector, S3 and Redis can each still be used.
+#   > 1          Stateless replicas with no volume. Open WebUI then needs every piece of
+#                shared state outside the task: PostgreSQL (database.type), pgvector
+#                (vectorDb.type), S3 (storage.provider) and Redis (redis.mode). The render
+#                refuses replicas > 1 until all four are set and persistence is off.
+#
+# Every credential is an EXTERNAL Swarm secret the operator pre-creates. Open WebUI reads only
+# WEBUI_SECRET_KEY from a file itself; the others are read from their mounted files by the
+# launch wrapper, so no plaintext lands in the compose file or in `docker inspect`.
+#
+# Several settings are written to Open WebUI's database on first start, after which the
+# database wins and the environment is ignored: the backend URLs (ollama.*, openai.*),
+# webSearch.* and webuiUrl among them. Change those in the admin panel once the release exists (README §
+# "Settings that apply on first start only").
+
+image:
+  repository: ghcr.io/open-webui/open-webui
+  tag: ""  # defaults to appVersion from Chart.yaml
+
+# 1 => the single shape above. > 1 => the scaled shape, which the render validates.
+replicas: 1
+
+# WEBUI_SECRET_KEY signs every session token. EXTERNAL Swarm secret, mandatory: without one the
+# image generates a key inside the container, so every task replacement signs everyone out,
+# and replicas would each sign with their own. Read through WEBUI_SECRET_KEY_FILE. Pre-create:
+#   openssl rand -base64 32 | tr -d '\n' | docker secret create open_webui_secret_key -
+secretKey:
+  secretName: open_webui_secret_key
+
+# The first administrator. Open WebUI makes whoever signs up first its admin, so a fresh install
+# belongs to its first visitor. enabled => Open WebUI creates this account itself on its first
+# start (only while the database has no users) and turns sign-up off, as a first sign-up does.
+# With replicas > 1 only the task in slot 1 creates it. The password is an EXTERNAL Swarm
+# secret, read by the launch wrapper. Pre-create:
+#   printf '%s' '<password>' | docker secret create open_webui_admin_password -
+admin:
+  enabled: false
+  email: ""
+  name: Admin
+  passwordSecretName: open_webui_admin_password
+
+# Persistence (single shape). A named volume at /app/backend/data: the SQLite database, the
+# embedded Chroma store, uploads, and the embedding/speech models the image ships, which Docker
+# copies into a new named volume. enabled:false => ephemeral (everything above is lost with the
+# task); required for replicas > 1.
+persistence:
+  enabled: true
+  volumeName: open-webui-data
+  # Bind-mount an absolute host path instead. TAKES PRECEDENCE over volumeName. The directory
+  # must exist on the pinned node and be writable by root (the image runs as root). A bind
+  # mount is not seeded from the image, so Open WebUI downloads its models on first start.
+  # Host-filesystem access, acknowledged via swarmcli-charts/allow: "host-mount" in Chart.yaml.
+  volumePath: ""
+  # Node label pinning the task to the node holding the volume (Swarm volumes are node-local).
+  # Rendered as `node.labels.<nodeLabel> == true` while persistence is enabled. Label exactly
+  # ONE node first:
+  #   docker node update --label-add open-webui-data=true <node>
+  # "" skips the pin (single-node swarm).
+  nodeLabel: open-webui-data
+
+# How the web app is exposed:
+#   traefik   - Traefik deploy labels on exposure.network (default). TLS at the edge.
+#   published - publish publish.port on the Swarm directly (plain HTTP).
+#   none      - no port and no labels; sits on exposure.network for your own reverse proxy.
+exposure:
+  mode: traefik
+  network: traefik-public   # external overlay the edge proxy lives on (traefik & none)
+
+# Public address. host drives the Traefik Host() rule and, with tls, WEBUI_URL.
+ingress:
+  host: open-webui.example.com
+  tls: true
+
+# WEBUI_URL, the URL users reach Open WebUI at. "" derives it from ingress.host and ingress.tls
+# (plus publish.port in published mode), which is right in traefik mode. Set it when users reach
+# Open WebUI through a proxy of your own on another scheme or port, e.g. https://chat.example.com
+# behind your TLS load balancer in published mode, where the derived URL would be
+# http://chat.example.com:3000. WEBUI_URL itself applies on first start only. Two settings
+# follow it on every start: Open WebUI accepts cross-origin requests and websocket connections
+# only from its origin (CORS_ALLOW_ORIGIN), so a browser on any other hostname loses the
+# websocket chats stream over; and with https its session cookies are Secure
+# (WEBUI_SESSION_COOKIE_SECURE).
+webuiUrl: ""
+
+# traefik-mode routing. The defaults match the traefik chart in this repository; adjust
+# certResolver / entrypoints / constraintLabel / redirectMiddleware to your Traefik install.
+traefik:
+  certResolver: le
+  entrypoints:
+    http: http
+    https: https
+  # Base name for this chart's Traefik router/service objects. Empty => the release name.
+  routerName: ""
+  # Swarm-provider constraint label; the traefik chart only discovers services carrying it.
+  constraintLabel: traefik-public
+  # Middleware redirecting the HTTP router to HTTPS (when ingress.tls).
+  redirectMiddleware: https-redirect
+
+# published-mode direct port publish. mode: ingress (routing mesh) or host.
+publish:
+  port: 3000
+  mode: ingress
+
+# Port Open WebUI listens on inside the container (PORT). Drives the Traefik loadbalancer port,
+# the published target and the healthcheck together.
+service:
+  port: 8080
+
+# Main database:
+#   sqlite   - default, /app/backend/data/webui.db on the data volume (single shape only)
+#   postgres - an EXTERNAL PostgreSQL (e.g. the postgres chart). DATABASE_URL is assembled at
+#              start from these values and the password secret. MySQL/MariaDB are not
+#              supported by Open WebUI.
+database:
+  type: sqlite
+  postgres:
+    host: postgres_postgres
+    port: 5432
+    name: openwebui
+    username: openwebui
+    # EXTERNAL Swarm secret holding the password. Pre-create:
+    #   printf '%s' 'S3cr3t' | docker secret create open_webui_db_password -
+    passwordSecretName: open_webui_db_password
+    # External overlay the database is reachable on (requirements.yaml, autoCreate:false).
+    network: postgres-net
+    sslMode: disable
+
+# Vector store for documents and knowledge bases:
+#   chroma   - embedded in /app/backend/data (single shape only)
+#   pgvector - tables in the PostgreSQL above (needs database.type: postgres). The server must
+#              have the pgvector extension available and created by a superuser; see README.
+vectorDb:
+  type: chroma
+
+# Uploaded files:
+#   local - /app/backend/data/uploads (single shape only)
+#   s3    - an S3-compatible bucket (e.g. the rustfs chart). Open WebUI never creates the
+#           bucket; it must exist.
+storage:
+  provider: local
+  s3:
+    # The rustfs chart's alias for a release named rustfs (http://<release>-rustfs:9000). Not
+    # the <release>_rustfs service name: boto3 refuses a host name containing '_'.
+    endpointUrl: http://rustfs-rustfs:9000
+    bucket: open-webui
+    region: us-east-1
+    # S3_ADDRESSING_STYLE. path suits in-swarm stores (RustFS, SeaweedFS). auto leaves the
+    # variable unset, so boto3 decides (what AWS S3 wants).
+    addressingStyle: path
+    # Object key prefix; every replica of one release must use the same one.
+    keyPrefix: ""
+    # EXTERNAL Swarm secrets holding the access key id and secret key. Pre-create:
+    #   printf '%s' '<access key id>' | docker secret create open_webui_s3_access_key_id -
+    #   printf '%s' '<secret key>' | docker secret create open_webui_s3_secret_access_key -
+    accessKeyIdSecretName: open_webui_s3_access_key_id
+    secretAccessKeySecretName: open_webui_s3_secret_access_key
+    # External overlay the S3 endpoint is reachable on (requirements.yaml, autoCreate:false).
+    network: rustfs-net
+
+# Redis, for websockets, task stop and rate limiting across replicas:
+#   none     - no Redis (single shape only)
+#   embedded - this chart runs its own EPHEMERAL Redis on the stack's internal overlay, reachable
+#              only by this stack, without a password. Restarting it drops in-flight streams and
+#              the list of signed-out tokens, which are then valid again until they expire.
+#   external - an operator-provided Redis (e.g. the redis chart) on redis.network.
+redis:
+  mode: none
+  # external only
+  host: redis_redis
+  port: 6379
+  db: 0
+  network: redis-net
+  auth:
+    enabled: true
+    # EXTERNAL Swarm secret with the Redis password (external mode with auth.enabled).
+    secretName: open_webui_redis_password
+  # embedded only. Kept fresh by Renovate.
+  image:
+    repository: redis
+    tag: "8.10.1"
+
+# Optional external overlay the inference backends are reachable on. The default is the
+# overlay the ollama chart's auth.keylessNetwork creates, on which Ollama answers without its
+# API key at http://<release>_ollama:11434.
+backend:
+  enabled: false
+  network: ollama-internal
+
+# Ollama servers (OLLAMA_BASE_URLS), e.g. ["http://ollama_ollama:11434"]. Empty => the Ollama
+# connection is off. Applies on first start only.
+ollama:
+  baseUrls: []
+
+# OpenAI-compatible servers (OPENAI_API_BASE_URLS), e.g. vLLM: ["http://vllm:8000/v1"]. Empty
+# => the OpenAI connection is off. Applies on first start only.
+openai:
+  baseUrls: []
+  # API key, used for every URL above. EXTERNAL Swarm secret. Pre-create:
+  #   printf '%s' '<key>' | docker secret create open_webui_openai_api_key -
+  apiKey:
+    enabled: false
+    secretName: open_webui_openai_api_key
+
+# Web search through SearXNG, e.g. the searxng chart, whose JSON output Open WebUI calls at
+# <searxngUrl>/search. network is the overlay SearXNG is reachable on (the searxng chart's
+# network.name). Applies on first start only.
+webSearch:
+  enabled: false
+  searxngUrl: http://searxng_searxng:8080
+  network: searxng-net
+
+# Single sign-on through an OpenID Connect provider (Keycloak, Authentik, ...). Register
+# <WEBUI_URL>/oauth/oidc/callback as the redirect URI. These are read on every start.
+oidc:
+  enabled: false
+  # The provider's discovery document, e.g.
+  #   https://keycloak.example.com/realms/main/.well-known/openid-configuration
+  providerUrl: ""
+  clientId: ""
+  # EXTERNAL Swarm secret with the client secret. Pre-create:
+  #   printf '%s' '<client secret>' | docker secret create open_webui_oidc_client_secret -
+  clientSecretSecretName: open_webui_oidc_client_secret
+  # The label on the login button ("Continue with <providerName>").
+  providerName: SSO
+  scopes: "openid email profile"
+  # Create an account on a user's first SSO login. false => only existing accounts can sign in.
+  signup: true
+  # Sign an SSO login into an existing account with the same email.
+  mergeAccountsByEmail: false
+
+# Extra CA certificate(s) Open WebUI trusts for its OUTBOUND TLS: an OpenID provider or a model
+# server whose certificate comes from a private CA, such as an internal Keycloak. The PEM file
+# is an EXTERNAL Swarm config (a CA certificate is not a secret), referenced only while enabled.
+# At start it is appended to the image's own bundle, so public CAs keep working. Pre-create:
+#   docker config create open_webui_ca_bundle ./ca.pem
+caBundle:
+  enabled: false
+  configName: open_webui_ca_bundle
+
+# OFFLINE_MODE: no Hugging Face downloads, no update check. The image ships its default
+# embedding and speech models, so the defaults work offline on a named volume.
+offline: false
+
+# A Hugging Face access token for the models Open WebUI downloads from the Hub (embedding,
+# reranking, speech): the Hub rate-limits anonymous requests, and gated models need a token.
+# EXTERNAL Swarm secret, which huggingface_hub reads itself through HF_TOKEN_PATH, so the token
+# never reaches the environment. Pre-create:
+#   printf '%s' '<token>' | docker secret create open_webui_hf_token -
+huggingFace:
+  token:
+    enabled: false
+    secretName: open_webui_hf_token
+
+# Metrics. Open WebUI pushes OpenTelemetry (OTLP) metrics. enabled adds an OpenTelemetry
+# Collector, <release>_open-webui-metrics, that Open WebUI pushes to over the stack's internal
+# overlay and that serves them as Prometheus metrics on port 8889, labelled for Docker Swarm
+# service discovery. Open WebUI itself never joins metrics.network. Alert rules and a dashboard
+# are in monitoring/ (README § Metrics). Turning it on or off restarts Open WebUI once.
+metrics:
+  enabled: false
+  image:
+    repository: otel/opentelemetry-collector
+    # A concrete tag, maintained by Renovate's helm-values manager.
+    tag: "0.165.0"
+  # External overlay the collector shares with Prometheus (requirements.yaml, autoCreate:true).
+  network: monitoring
+  # The collector's memory limit. Its memory_limiter refuses pushes from 150 MiB and forces a GC
+  # at 200 MiB, so keep this at 256M or more.
+  resources:
+    limits:
+      memory: "256M"
+
+# Extra EXTERNAL overlays Open WebUI joins, to reach services by name that the values above do
+# not cover. The ones those values name (database.postgres.network, redis.network,
+# storage.s3.network, backend.network, webSearch.network) are joined on their own. Each must
+# exist already: none is created here (requirements.yaml, autoCreate: false).
+extraNetworks: []
+
+# Extra environment variables, merged LAST so they override what the chart sets in the service's
+# environment. Open WebUI has hundreds of settings
+# (https://docs.openwebui.com/reference/env-configuration); this is the way in for all of them,
+# e.g. ENABLE_OAUTH_ROLE_MANAGEMENT, RAG_EMBEDDING_ENGINE. The launch wrapper's exports win
+# over these: DATABASE_URL (database.type: postgres), REDIS_URL (an external Redis with a
+# password), S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY, OPENAI_API_KEYS, OAUTH_CLIENT_SECRET,
+# WEBUI_ADMIN_PASSWORD, and SSL_CERT_FILE / REQUESTS_CA_BUNDLE (caBundle).
+extraEnv: {}
+
+# Extra scheduling constraints, always applied (independent of the persistence pin).
+placement:
+  constraints: []
+
+# Swarm deploy resources per task (each rendered only when set). The docs suggest 2G or more
+# with the default local embedding model.
+resources:
+  limits:
+    memory: ""
+  reservations:
+    memory: ""
+
+# The image's own healthcheck (curl /health). Generous startPeriod: a first start copies the
+# models into the volume and runs every database migration.
+healthcheck:
+  enabled: true
+  interval: 30s
+  timeout: 10s
+  retries: 3
+  startPeriod: 180s
+  # Swarm's rollout monitor window. Must outlast the worst-case first failure
+  # (startPeriod + retries x interval = 270s here), or a broken deploy reports success.
+  monitor: 5m
+
+# Extra deploy labels (key: value), merged after the Traefik router labels.
+labels: {}

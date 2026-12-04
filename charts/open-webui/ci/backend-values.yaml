@@ -1,0 +1,24 @@
+# An Ollama backend and a SearXNG, each on its own overlay: ci/e2e-setup.sh stands up a mock
+# of each, and ci/e2e-check.sh asserts Open WebUI lists the mock Ollama's model and gets the
+# mock SearXNG's result from a web search. Open WebUI also joins both extraNetworks overlays,
+# which ci/e2e-setup.sh creates.
+persistence:
+  enabled: false
+backend:
+  enabled: true
+  network: owui-e2e-backend
+ollama:
+  baseUrls:
+    - http://owui-e2e-mock-ollama:11434
+webSearch:
+  enabled: true
+  searxngUrl: http://owui-e2e-mock-searxng:8080/
+  network: owui-e2e-search
+extraNetworks:
+  - owui-e2e-extra-a
+  - owui-e2e-extra-b
+extraEnv:
+  # Only the search is under test: return the results as they are, without fetching and
+  # embedding their pages.
+  BYPASS_WEB_SEARCH_WEB_LOADER: "true"
+  BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL: "true"

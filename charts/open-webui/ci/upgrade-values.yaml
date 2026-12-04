@@ -1,0 +1,24 @@
+# The scaled shape (ci/scaled-values.yaml without metrics), installed at an OLDER Open WebUI.
+# ci/e2e-check.sh then runs `swarmcli charts upgrade` with ci/scaled-values.yaml, which moves
+# both tasks to the chart's appVersion at once, and proves that only the new task in slot 1
+# applied the migrations between the two versions, the other waited for them, and the account
+# made before the upgrade still signs in through both. Renovate ignores ci/, so the old tag
+# stays put; move it forward when it falls out of what the chart supports.
+image:
+  tag: "0.12.5"
+replicas: 2
+persistence:
+  enabled: false
+database:
+  type: postgres
+  postgres:
+    host: owui-e2e-pgvector
+vectorDb:
+  type: pgvector
+storage:
+  provider: s3
+  s3:
+    endpointUrl: http://owui-e2e-s3:8333
+    network: owui-e2e-s3
+redis:
+  mode: embedded

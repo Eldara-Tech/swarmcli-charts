@@ -1,0 +1,6 @@
+# metrics.enabled: the OpenTelemetry Collector on the internal overlay and monitoring, scraped
+# from monitoring by ci/e2e-check.sh, which also runs the alert rules' promtool tests.
+persistence:
+  enabled: false
+metrics:
+  enabled: true

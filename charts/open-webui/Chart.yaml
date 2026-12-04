@@ -1,0 +1,32 @@
+name: open-webui
+description: Open WebUI for Docker Swarm — chat front end for Ollama and OpenAI-compatible servers (vLLM), SQLite or PostgreSQL, OIDC, scales out with pgvector + S3 + Redis
+# version is a placeholder — the git tag (open-webui/vX.Y.Z) sets the real version at release.
+version: 0.1.0
+# appVersion is the default image tag for ghcr.io/open-webui/open-webui, which publishes every
+# release both with and without the leading v.
+# renovate: image=ghcr.io/open-webui/open-webui
+appVersion: "0.13.5"
+# Oldest swarmcli whose chart engine renders this chart; verified by
+# scripts/floor-check.sh against a real binary of that version.
+swarmcliVersion: ">= 1.11.0"
+maintainers:
+  - name: Eldara
+    url: https://github.com/Eldara-Tech
+keywords:
+  - open-webui
+  - llm
+  - ai
+  - chat
+  - ollama
+  - vllm
+home: https://github.com/Eldara-Tech/swarmcli-charts
+sources:
+  - https://github.com/open-webui/open-webui
+  - https://docs.openwebui.com
+# The default render needs no acknowledgment: data lives on a node-local named volume (no host
+# mount), every credential comes from an external Swarm secret, and there is no docker.sock /
+# privileged / host-network / cap_add. Only the opt-in host-path persistence
+# (persistence.volumePath) introduces a host bind mount, which the security scan flags as
+# host-mount only when configured — acknowledged here:
+annotations:
+  swarmcli-charts/allow: "host-mount"

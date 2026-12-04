@@ -1,0 +1,4 @@
+# Persistence off: no volume and, with it, no node pin. Everything Open WebUI stores is lost
+# with the task.
+persistence:
+  enabled: false
