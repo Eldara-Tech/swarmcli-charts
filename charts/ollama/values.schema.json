@@ -27,6 +27,21 @@
         "network": { "type": "string" }
       }
     },
+    "auth": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "secretName": { "type": "string", "minLength": 1 },
+        "image": { "type": "string", "minLength": 1 },
+        "keylessNetwork": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "name": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
     "ingress": {
       "type": "object",
       "properties": {

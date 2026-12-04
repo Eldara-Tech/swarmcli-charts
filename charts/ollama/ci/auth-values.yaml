@@ -1,0 +1,16 @@
+# auth: published mode behind the API-key gateway (auth.enabled). Exercises the gateway taking
+# over the published port while ollama publishes nothing and keeps only the stack's internal
+# network, the Caddyfile config from files/, the external key secret, the extra labels
+# following the gateway, and the gateway sharing ollama's constraints (the persistence pin and
+# the extra one). ci/e2e-setup.sh creates the secret with a throwaway key; ci/e2e-check.sh
+# asserts 401 without a key or with a wrong one and 200 with the right one, from inside the
+# gateway task.
+exposure:
+  mode: published
+auth:
+  enabled: true
+placement:
+  constraints:
+    - node.role == manager
+labels:
+  e2e.fixture: auth

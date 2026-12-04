@@ -37,7 +37,7 @@ etcd:
     repository: gcr.io/etcd-development/etcd
     # A concrete tag, not appVersion: this is a second image, and Renovate's
     # helm-values manager maintains pins written here.
-    tag: "v3.6.16"
+    tag: "v3.7.4"
   # DISASTER RECOVERY ONLY — bump it by one when rebuilding etcd from empty volumes
   # (README.md § etcd lost its majority for good), and only then. It gives the rebuilt
   # etcd cluster a new ID: Patroni remembers the old cluster's raft term and refuses a
@@ -196,7 +196,7 @@ metrics:
     repository: prometheuscommunity/postgres-exporter
     # A concrete tag, not appVersion: this is a second image, and Renovate's helm-values
     # manager maintains pins written here.
-    tag: "v0.20.1"
+    tag: "v0.21.1"
   # The exporters' role. Must differ from the superuser and the replication role: the
   # one-shot resets this role's password. It adopts only a role it created itself, and
   # refuses an existing one of that name.
@@ -209,7 +209,7 @@ metrics:
     image:
       repository: otel/opentelemetry-collector
       # A concrete tag; Renovate's helm-values manager maintains it.
-      tag: "0.164.0"
+      tag: "0.165.0"
     resources:
       limits:
         memory: "128M"

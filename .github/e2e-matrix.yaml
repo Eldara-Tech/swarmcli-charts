@@ -128,12 +128,13 @@ include:
   # chart and routes through it. `metrics` scrapes :9000/metrics from the monitoring
   # overlay, as Prometheus would, and asserts JVM and DB-pool series.
   - { chart: keycloak,      cases: "default tls-off none db-net-override start-dev published-http postgres edge metrics", timeout: 8m  }
-  # ollama: published (default) + ephemeral + none + edge. Excludes bind-mount (its
-  # host-path render is covered by charts.yml; still runs in local `make e2e`) and gpu
-  # (a GPU-less runner cannot schedule a generic-resources reservation — the GPU
-  # assertion is a render check in charts.yml via ci/render-check.sh). The large
+  # ollama: published (default) + ephemeral + none + edge + auth. edge and auth run behind the
+  # API-key gateway (through the traefik edge, and on the published port). Excludes
+  # bind-mount (its host-path render is covered by charts.yml; still runs in local
+  # `make e2e`) and gpu (a GPU-less runner cannot schedule a generic-resources reservation —
+  # the GPU assertion is a render check in charts.yml via ci/render-check.sh). The large
   # ollama/ollama image pull needs the 10m budget.
-  - { chart: ollama,        cases: "default ephemeral none edge",                                                    timeout: 10m }
+  - { chart: ollama,        cases: "default ephemeral none edge auth",                                               timeout: 10m }
   # superset: the cheap subset. Every fixture needs the full backend (ci/e2e-setup.sh
   # stands up postgres + redis + the secrets), and each one deploys FOUR services off a
   # ~320 MB image that then pip-installs its DB driver and waits for alembic migrations —
@@ -219,8 +220,11 @@ include:
   # console and proves its UI answers; `edge` does the signed round trip path-style through the
   # traefik chart; `console-edge` routes only the console through it and proves the S3 host is
   # not routed; `oidc` proves single sign-on against a stub provider (discovery, the login
-  # redirect and its callback, the client secret reaching the process). traefik (labels only)
-  # and bind-mount are covered by charts.yml and run in a full local `make e2e`. `metrics`
+  # redirect and its callback, the client secret reaching the process), started with a 404
+  # that RustFS never retries, so console.oidc.selfHeal must restart the store once the
+  # provider answers, and not before (about 7 minutes; distributed: peer by peer, about 10).
+  # traefik (labels only) and bind-mount are covered by charts.yml and run in a full local
+  # `make e2e`. `metrics`
   # scrapes the OpenTelemetry Collector RustFS pushes to from the monitoring overlay, as
   # Prometheus would, for every metric the alert rules and dashboard read, and runs promtool.
   - { chart: rustfs,        cases: "default buckets ephemeral published edge console-edge oidc metrics",             timeout: 6m  }

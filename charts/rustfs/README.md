@@ -246,8 +246,12 @@ It is a global HAProxy service, `<release>_rustfs-node-proxy`. One task per node
 the port in host mode there and passes each connection over `network.name` to a peer whose
 `/health/ready` answers 200, addressing each peer's task directly. A connection that cannot
 reach a peer, one restarting during a rolling upgrade for example, goes to another peer
-within a second, and that peer is marked down. A peer that fails two checks also loses the
-connections open to it, so clients reconnect to a ready one. RustFS sees the proxy's address
+within a second, and that peer is marked down. That peer can still hold a write for a few
+seconds while the cluster gives up on the one stopping ([Upgrading](#upgrading)), well
+inside geesefs's 30 s `--http-timeout`. A peer that fails two checks is marked down
+too, and one whose task leaves DNS is taken out within two seconds: its replacement gets
+connections only once it passes a check. Connections already open to a peer stay open until
+the client or the peer closes them, as a stopping peer does. RustFS sees the proxy's address
 as the client's, in its log and in `aws:SourceIp` policy conditions. An update of the proxy
 itself (a `nodeProxy.*` value, a new image) stops each node's task before it starts the new
 one, so the port is closed on that node for a few seconds. On a node,
@@ -413,13 +417,26 @@ which names no policy, and a user in any group that is not a policy is refused.
   needs no flag. If the discovery document names endpoints on another private origin,
   set `RUSTFS_OUTBOUND_ALLOW_ORIGINS` in `extraEnv` to the full comma-separated list;
   it replaces the chart's.
-- **The provider must be up when RustFS starts.** RustFS reads the discovery
-  document once, at start, and does not retry. If the provider is unreachable then,
-  the console has no single sign-on and STS refuses the provider's tokens until RustFS
-  restarts (`docker service update --force <release>_rustfs`); the key-pair login
-  keeps working. In distributed mode each peer reads it at its own start, and a peer that
-  could not reach it has no single sign-on until it restarts
-  (`docker service update --force <release>_rustfs-<n>`).
+- **A provider RustFS could not read at start.** RustFS reads the discovery document
+  once, at start (each peer at its own, in distributed mode). It retries in the
+  background only after no connection, a timeout, a 5xx, 408 or 429. Any other answer
+  leaves that server without the provider until it restarts, notably the 404 an edge
+  proxy such as Traefik gives for the provider's host while the provider has no running
+  task, e.g. Keycloak still starting after a node restart. The login then fails with
+  `authorize failed: provider not discovered: default` and STS refuses the provider's
+  tokens; the key-pair login keeps working. The cause is in that server's log from its
+  start: `docker service logs <release>_rustfs 2>&1 | grep provider_discovery_failed`
+  (`<release>_rustfs-<n>` for peer n).
+  `console.oidc.selfHeal` (on by default) restarts such a server once the provider
+  answers again. Every 30 seconds it checks the server's login endpoint, and while the
+  provider is undiscovered it has RustFS validate it, which runs RustFS's own discovery,
+  outbound policy and CAs included. After 3 minutes of successful validations it stops the
+  server, and Swarm starts a new task, which discovers the provider. A provider that
+  stays down, or a configuration RustFS refuses, fails the validation and restarts
+  nothing. In distributed mode a peer restarts only while every other peer is ready and no
+  lower-numbered peer is itself without the provider, so peers come back one at a time.
+  With `selfHeal: false`, restart it yourself: `docker service update --force
+  <release>_rustfs`, or `<release>_rustfs-<n>` for the peer whose log has the failure.
 - **The client secret** goes from the Swarm secret into the server's environment at
   start, by the start-up wrapper; it is never in the manifest or `docker inspect`.
   `extraEnv` refuses it in every spelling.
@@ -624,7 +641,10 @@ swarmcli updates the peers one at a time, in lexical name order (`rustfs-10` bef
 `rustfs-2`): it stops a peer, starts its new task, waits until that task runs and has
 outlived `healthcheck.monitor` (2 minutes), and only then moves to the next; `rollback` and
 `apply` roll the same way. With the default 4 peers the cluster keeps serving reads and
-writes throughout, one peer short. An upgrade whose peer fails to start stops there, with
+writes throughout, one peer short. Each peer's stop still holds writes on the others for a
+few seconds while their requests to it time out: the slowest write in CI took 8 s with one
+retry ([#368](https://github.com/Eldara-Tech/swarmcli-charts/issues/368)). S3 clients'
+default timeouts wait through that. An upgrade whose peer fails to start stops there, with
 the rest untouched. Pass the values you installed with (`-f`), not `--reuse-values`
 ([swarmcli#687](https://github.com/Eldara-Tech/swarmcli/issues/687)).
 
@@ -833,6 +853,7 @@ ignores it, except where its description says it is refused.
 | `console.oidc.rolesClaim` | `roles` | A second claim whose values name RustFS policies; `""` = none |
 | `console.oidc.emailClaim` | `email` | ID token claim holding the user's email |
 | `console.oidc.usernameClaim` | `preferred_username` | ID token claim holding the username |
+| `console.oidc.selfHeal` | `true` | Restart a server whose discovery at start failed for good, once RustFS validates the provider again; peers one at a time ([Single sign-on](#single-sign-on)) |
 | `buckets` | `[]` | Buckets created at start if missing (by peer 1, distributed) |
 | `persistence.enabled` | `true` | Persist `/data` (each peer's drives) |
 | `persistence.volumeName` | `rustfs-data` | (standalone) Named volume |
@@ -860,6 +881,7 @@ ignores it, except where its description says it is refused.
 | `nodeProxy.image.tag` | pinned in `values.yaml` | Proxy image tag (a concrete pin; Renovate maintains it) |
 | `nodeProxy.placement.constraints` | `[]` | The nodes it runs on, and so opens the port on; empty = every node |
 | `nodeProxy.resources.limits.memory` | `""` | Memory limit of each proxy task; empty = none |
+| `nodeProxy.logAllConnections` | `false` | Log every connection with the peer it went to and its timers, not only the ones that fail; one line per connection |
 | `nofile` | `65536` | Open-file limit; `0` = daemon default |
 | `extraEnv` | `{}` | Extra `RUSTFS_*` environment (for every peer). Credentials, the listener addresses, every OIDC setting but the tuning ones ([Single sign-on](#single-sign-on)), while `metrics.enabled` the OTLP endpoints and export settings ([Metrics](#metrics)), and in distributed mode the cluster wiring, the erasure set width, the internode secret and the disk-check bypass ([Security](#security)) are refused; `RUSTFS_OBS_LOG_DIRECTORY`, `RUSTFS_CHECK_UPDATE`, `RUSTFS_HTTP1_HEADER_READ_TIMEOUT` and `RUSTFS_OUTBOUND_ALLOW_ORIGINS` override the chart's defaults |
 | `metrics.enabled` | `false` | An OpenTelemetry Collector RustFS (every peer) pushes its metrics to, labelled for Prometheus service discovery. See *Metrics*. |
