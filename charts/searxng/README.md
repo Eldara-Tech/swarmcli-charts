@@ -29,17 +29,17 @@ log an error at start and the other engines carry on.
 
 ## Web search in Open WebUI
 
-Open WebUI calls SearXNG from its server, so it only has to join `searxng-net`. Set these on
-its first install (they are first-start settings, changed later in *Admin → Settings → Web
-Search*):
+Open WebUI calls SearXNG from its server, so it only has to join `searxng-net`. The
+[open-webui](../open-webui) chart's `webSearch` values join it and point Open WebUI here. Set
+them on its first install (they are first-start settings, changed later in *Admin → Settings →
+Web Search*):
 
-```yaml
-ENABLE_WEB_SEARCH: "true"
-WEB_SEARCH_ENGINE: searxng
-SEARXNG_QUERY_URL: http://searxng_searxng:8080/search
+```bash
+swarmcli charts install open-webui swarmcli-charts/open-webui --set webSearch.enabled=true
 ```
 
-Open WebUI asks for `format=json`, which this chart enables. SearXNG's own default allows
+Their default URL, `http://searxng_searxng:8080`, is this chart installed as `searxng`. Open
+WebUI asks for `format=json`, which this chart enables. SearXNG's own default allows
 only HTML, and answers anything else with 403.
 
 ## Exposure
