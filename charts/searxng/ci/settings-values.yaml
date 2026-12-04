@@ -1,0 +1,8 @@
+# Render-only (ci/e2e-render-only): operator settings merged over the chart's, a base URL, and
+# a `$` that compose must not interpolate.
+baseUrl: https://search.example.com/
+settings:
+  general:
+    instance_name: "Search $HOME"
+  search:
+    safe_search: 1

@@ -1,0 +1,21 @@
+name: searxng
+description: SearXNG, a privacy-respecting metasearch engine, as the web-search backend for Open WebUI and other in-swarm clients
+version: 0.1.0
+# renovate: image=searxng/searxng
+appVersion: "2026.12.3-44427d4a8"
+# Oldest swarmcli whose chart engine renders this chart. 1.13.0 introduced files/, which the
+# settings.yml and limiter.toml configs are read from. scripts/floor-check.sh proves this by
+# rendering with a real binary of it.
+swarmcliVersion: ">= 1.13.0"
+maintainers:
+  - name: Eldara
+    url: https://github.com/Eldara-Tech
+keywords:
+  - searxng
+  - search
+  - metasearch
+  - open-webui
+home: https://github.com/Eldara-Tech/swarmcli-charts
+sources:
+  - https://github.com/Eldara-Tech/swarmcli-charts
+  - https://github.com/searxng/searxng

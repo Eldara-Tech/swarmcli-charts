@@ -1,0 +1,4 @@
+# SearXNG settings.yml. Swarm renders this per task (template_driver: golang) from the
+# service environment, where templates/stack.yaml.tmpl puts the YAML it builds from
+# values.yaml: the chart's defaults with `settings` merged over them.
+{{ env "SEARXNG_SETTINGS_YML" }}

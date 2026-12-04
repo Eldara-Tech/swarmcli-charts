@@ -1,0 +1,4 @@
+# SearXNG limiter.toml. Swarm renders this per task (template_driver: golang) from the
+# service environment, where templates/stack.yaml.tmpl puts the TOML it builds from
+# limiter.passIps and limiter.trustedProxies.
+{{ env "SEARXNG_LIMITER_TOML" }}

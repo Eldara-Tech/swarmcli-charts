@@ -1,0 +1,14 @@
+# The limiter with the embedded Valkey, published so a client outside the pass list can reach
+# it. ci/e2e-setup.sh creates searxng-net with the subnet below, so a client on that overlay is
+# passed while one through the published port, without browser headers, is refused.
+exposure:
+  mode: published
+contactUrl: mailto:e2e@example.com
+limiter:
+  enabled: true
+  passIps:
+    - 10.231.0.0/24
+  trustedProxies:
+    - 10.232.0.0/24
+valkey:
+  mode: embedded
