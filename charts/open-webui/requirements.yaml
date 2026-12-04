@@ -69,6 +69,8 @@ secrets:
     description: "oidc.enabled only - OpenID Connect client secret"
   - name: "{{ .Values.admin.passwordSecretName }}"
     description: "admin.enabled only - password of the first administrator, admin.email"
+  - name: "{{ .Values.huggingFace.token.secretName }}"
+    description: "huggingFace.token.enabled only - Hugging Face access token, read through HF_TOKEN_PATH"
 configs:
   - name: "{{ .Values.caBundle.configName }}"
     description: "caBundle.enabled only - PEM CA certificate(s) added to Open WebUI's trust store"

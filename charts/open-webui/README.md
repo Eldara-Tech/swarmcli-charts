@@ -478,6 +478,7 @@ puts on every target. Another Prometheus needs the same relabelling of
 | `oidc.mergeAccountsByEmail` | `false` | Log an SSO user into the account with the same email |
 | `caBundle.enabled` / `.configName` | `false` / `open_webui_ca_bundle` | Config holding PEM CA certificate(s) to trust besides the public ones |
 | `offline` | `false` | `OFFLINE_MODE`: no Hugging Face downloads, no update check |
+| `huggingFace.token.enabled` / `.secretName` | `false` / `open_webui_hf_token` | Secret holding a Hugging Face token, read through `HF_TOKEN_PATH`: higher Hub rate limits, and gated models |
 | `metrics.enabled` | `false` | Add the OpenTelemetry Collector |
 | `metrics.image.repository` / `.tag` | `otel/opentelemetry-collector` / pinned in `values.yaml` | Collector image |
 | `metrics.network` | `monitoring` | Overlay Prometheus scrapes on |

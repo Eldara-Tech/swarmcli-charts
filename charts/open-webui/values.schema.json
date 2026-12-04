@@ -225,6 +225,20 @@
       "required": ["enabled", "configName"]
     },
     "offline": { "type": "boolean" },
+    "huggingFace": {
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "secretName": { "type": "string", "minLength": 1 }
+          },
+          "required": ["enabled", "secretName"]
+        }
+      },
+      "required": ["token"]
+    },
     "metrics": {
       "type": "object",
       "properties": {

@@ -309,7 +309,7 @@ Charts shipping these hooks today — `scripts/lint.sh` requires every chart wit
   refuses to start on an empty set but this run is about the chart, not about converging a swarm.
 - **ollama** — the `ollama-data` node-label pin + `traefik-public` + the bind-mount host dir.
   No secret: Ollama has no auth.
-- **open-webui** — the eight dummy secrets + the `open-webui-data` node label + `traefik-public`
+- **open-webui** — the nine dummy secrets + the `open-webui-data` node label + `traefik-public`
   for every fixture. Per fixture: PostgreSQL (`owui-e2e-postgres`, a password full of `@ / : #`)
   for `postgres`; a stub OpenID provider (`owui-e2e-idp`) over https, with its private CA as the
   `open_webui_ca_bundle` config, for `oidc`; a mock Ollama (`owui-e2e-mock-ollama`,

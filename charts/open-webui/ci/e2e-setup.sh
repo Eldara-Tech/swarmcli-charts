@@ -21,8 +21,8 @@
 #   * bind-mount: the host directory.
 # ci/e2e-teardown.sh removes everything created here except the shared traefik-public.
 #
-# INVARIANT: the database password, the S3 keys, the client secret and the admin password below
-# equal what ci/e2e-check.sh expects; this hook owns both sides.
+# INVARIANT: the database password, the S3 keys, the client secret, the admin password and the
+# Hugging Face token below equal what ci/e2e-check.sh expects; this hook owns both sides.
 #
 # Idempotent: safe to re-run after a crashed run (every step tolerates "already exists").
 set -euo pipefail
@@ -33,6 +33,7 @@ DBPW='p@ss/w:rd#e2e'                 # == ci/e2e-check.sh; @ / : # all split a r
 S3_KEY=owui-e2e
 S3_SECRET=owui-e2e-s3-secret
 PASSWORD='owui-e2e-Passw0rd'          # == ci/e2e-check.sh; admin.enabled's first administrator
+HF_TOKEN='hf_owuiE2eDummyToken'       # == ci/e2e-check.sh; distinctive, for "absent from docker inspect"
 CURL_IMAGE=curlimages/curl:8.23.0
 
 secret() {
@@ -47,6 +48,7 @@ secret open_webui_openai_api_key owui-e2e-openai
 # Distinctive, so ci/e2e-check.sh's "absent from docker inspect" cannot match anything else.
 secret open_webui_oidc_client_secret 'sw4rm-owui-oidc-e2e-secret'
 secret open_webui_admin_password "$PASSWORD"
+secret open_webui_hf_token "$HF_TOKEN"
 
 node="$(docker node ls --format '{{.ID}} {{.Self}}' 2>/dev/null | awk '$2=="true"{print $1; exit}')"
 [ -n "$node" ] || node="$(docker node ls -q 2>/dev/null | sed -n 1p)"

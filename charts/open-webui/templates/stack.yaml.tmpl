@@ -92,6 +92,7 @@ version: "3.9"
 {{- if .Values.openai.apiKey.enabled }}{{ $secrets = append $secrets .Values.openai.apiKey.secretName }}{{- end }}
 {{- if .Values.oidc.enabled }}{{ $secrets = append $secrets .Values.oidc.clientSecretSecretName }}{{- end }}
 {{- if .Values.admin.enabled }}{{ $secrets = append $secrets .Values.admin.passwordSecretName }}{{- end }}
+{{- if .Values.huggingFace.token.enabled }}{{ $secrets = append $secrets .Values.huggingFace.token.secretName }}{{- end }}
 {{- $secrets = $secrets | uniq }}
 
 {{- /* Launch wrapper. Open WebUI reads only WEBUI_SECRET_KEY from a file (start.sh), so every
@@ -168,6 +169,10 @@ version: "3.9"
 {{- end }}
 {{- if .Values.admin.enabled }}
 {{-   $env = mergeOverwrite $env (dict "WEBUI_ADMIN_EMAIL" .Values.admin.email "WEBUI_ADMIN_NAME" .Values.admin.name) }}
+{{- end }}
+{{- /* huggingface_hub reads the token file itself (HF_TOKEN_PATH), like WEBUI_SECRET_KEY_FILE. */}}
+{{- if .Values.huggingFace.token.enabled }}
+{{-   $env = mergeOverwrite $env (dict "HF_TOKEN_PATH" (printf "/run/secrets/%s" .Values.huggingFace.token.secretName)) }}
 {{- end }}
 {{- with .Values.ollama.baseUrls }}
 {{-   $env = mergeOverwrite $env (dict "OLLAMA_BASE_URLS" (join ";" .)) }}

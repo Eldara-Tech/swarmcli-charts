@@ -249,6 +249,16 @@ caBundle:
 # embedding and speech models, so the defaults work offline on a named volume.
 offline: false
 
+# A Hugging Face access token for the models Open WebUI downloads from the Hub (embedding,
+# reranking, speech): the Hub rate-limits anonymous requests, and gated models need a token.
+# EXTERNAL Swarm secret, which huggingface_hub reads itself through HF_TOKEN_PATH, so the token
+# never reaches the environment. Pre-create:
+#   printf '%s' '<token>' | docker secret create open_webui_hf_token -
+huggingFace:
+  token:
+    enabled: false
+    secretName: open_webui_hf_token
+
 # Metrics. Open WebUI pushes OpenTelemetry (OTLP) metrics. enabled adds an OpenTelemetry
 # Collector, <release>_open-webui-metrics, that Open WebUI pushes to over the stack's internal
 # overlay and that serves them as Prometheus metrics on port 8889, labelled for Docker Swarm

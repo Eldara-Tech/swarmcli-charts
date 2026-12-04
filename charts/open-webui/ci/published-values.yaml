@@ -5,3 +5,10 @@ ingress:
   host: localhost
 persistence:
   enabled: false
+# A Hugging Face token from its secret. A dummy token makes the Hub answer 401, so this
+# fixture runs offline (HF_HUB_OFFLINE): ci/e2e-check.sh asserts huggingface_hub resolves the
+# token, not that the Hub accepts it.
+offline: true
+huggingFace:
+  token:
+    enabled: true

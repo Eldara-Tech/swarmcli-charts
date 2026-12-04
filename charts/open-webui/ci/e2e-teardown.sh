@@ -39,7 +39,7 @@ done
 
 for s in open_webui_secret_key open_webui_db_password open_webui_s3_access_key_id \
          open_webui_s3_secret_access_key open_webui_redis_password open_webui_openai_api_key \
-         open_webui_oidc_client_secret open_webui_admin_password; do
+         open_webui_oidc_client_secret open_webui_admin_password open_webui_hf_token; do
   docker secret rm "$s" >/dev/null 2>&1 || true
 done
 

@@ -11,7 +11,8 @@
 #   default   only WEBUI_URL's origin passes CORS and opens a websocket; the session cookie is
 #             Secure; and the README's cold backup, taken before a file is deleted and restored
 #             after, brings the file and its vectors back;
-#   published the session cookie is not Secure over plain http;
+#   published the session cookie is not Secure over plain http; huggingface_hub resolves the
+#             Hugging Face token from its secret, which stays out of `docker inspect`;
 #   postgres  DATABASE_URL reached PID 1 with the password percent-encoded, and the account
 #             landed in PostgreSQL (not in a SQLite fallback);
 #   oidc      the login redirects to the stub provider, over https from a private CA, with the
@@ -46,6 +47,7 @@ S3_SECRET=owui-e2e-s3-secret
 OIDC_SECRET='sw4rm-owui-oidc-e2e-secret'
 EMAIL=admin@e2e.test
 PASSWORD='owui-e2e-Passw0rd'
+HF_TOKEN='hf_owuiE2eDummyToken'   # == ci/e2e-setup.sh
 CURL_IMAGE=curlimages/curl:8.23.0
 
 diagnose() {
@@ -115,6 +117,17 @@ if [ "$case" = "default" ] || [ "$case" = "published" ]; then
   expect=yes; [ "$case" = "published" ] && expect=no
   [ "$secure" = "$expect" ] || die "the session cookie's Secure flag is '$secure', expected '$expect': $cookie"
   echo "  cookie: Secure is '$secure' for this fixture's WEBUI_URL"
+fi
+
+if [ "$case" = "published" ]; then
+  # huggingface_hub's own lookup, the one its downloads use, in the task's environment.
+  # The last line is the token, or the error: any warning the import prints comes before it.
+  got="$(docker exec "$a" python3 -c 'from huggingface_hub import get_token; print(get_token())' 2>&1 | tail -n 1 || true)"
+  [ "$got" = "$HF_TOKEN" ] || die "huggingface_hub does not resolve the token from its secret: $got"
+  if { docker service inspect "$svc"; docker inspect "$a"; } | grep -F -- "$HF_TOKEN" >/dev/null; then
+    die "the Hugging Face token appears in docker inspect"
+  fi
+  echo "  huggingface: huggingface_hub reads the token from its secret, which stays out of docker inspect"
 fi
 
 if [ "$case" = "default" ]; then

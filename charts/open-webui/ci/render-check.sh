@@ -16,7 +16,8 @@
 #      exactly the two discovery labels while Open WebUI stays off the monitoring overlay;
 #   6. with PostgreSQL, only the task in slot 1 migrates, and the others wait for it;
 #   7. CORS is WEBUI_URL's origin and cookies are Secure exactly with https; the admin password
-#      reaches only slot 1; a CA bundle is appended to the system one, only when enabled;
+#      reaches only slot 1; a CA bundle is appended to the system one, only when enabled; the
+#      Hugging Face token is a mounted secret huggingface_hub reads, only when enabled;
 #   8. the render refuses replicas > 1 without shared state, and the other invalid combinations.
 set -euo pipefail
 
@@ -43,13 +44,13 @@ svc_secrets="$(yq -r "$app.secrets // [] | .[]" "$out")"
 app_nets="$(yq -r "$app.networks // [] | .[]" "$out")"
 
 # 1. No plaintext credential, in any render.
-for k in WEBUI_SECRET_KEY DATABASE_URL OAUTH_CLIENT_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY OPENAI_API_KEYS WEBUI_ADMIN_PASSWORD; do
+for k in WEBUI_SECRET_KEY DATABASE_URL OAUTH_CLIENT_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY OPENAI_API_KEYS WEBUI_ADMIN_PASSWORD HF_TOKEN; do
   [ "$(has_env "$k")" = "false" ] || note "$case: $k is rendered into the environment; it must come from a secret"
 done
 case "$(env_of REDIS_URL)" in *@*) note "$case: REDIS_URL carries credentials in the environment" ;; esac
 [ "$(env_of WEBUI_SECRET_KEY_FILE)" = "/run/secrets/open_webui_secret_key" ] \
   || note "$case: WEBUI_SECRET_KEY_FILE is '$(env_of WEBUI_SECRET_KEY_FILE)', expected /run/secrets/open_webui_secret_key"
-read_secrets="$( { grep -oE '/run/secrets/[A-Za-z0-9_.-]+' <<<"$cmd" || true; echo "/run/secrets/open_webui_secret_key"; } | sed 's|/run/secrets/||' | sort -u)"
+read_secrets="$( { grep -oE '/run/secrets/[A-Za-z0-9_.-]+' <<<"$cmd" || true; echo "/run/secrets/open_webui_secret_key"; env_of HF_TOKEN_PATH; } | sed 's|/run/secrets/||' | grep . | sort -u)"
 for s in $read_secrets; do
   grep -Fx "$s" <<<"$svc_secrets" >/dev/null || note "$case: reads /run/secrets/$s but does not mount it"
   [ "$(yq -r ".secrets.\"$s\".external // false" "$out")" = "true" ] || note "$case: $s is not declared external"
@@ -209,6 +210,14 @@ else
   [ -z "$mounts" ] || note "$case: configs mounted although caBundle.enabled is false: $mounts"
   [ "$(yq -r '.configs // {} | length' "$out")" = "0" ] || note "$case: top-level configs render although caBundle.enabled is false"
   grep -F SSL_CERT_FILE <<<"$cmd" >/dev/null && note "$case: the wrapper sets SSL_CERT_FILE although caBundle.enabled is false"
+fi
+
+# 7d. The Hugging Face token, only in published: a path into the mounted secret, never the token.
+if [ "$case" = "published" ]; then
+  [ "$(env_of HF_TOKEN_PATH)" = "/run/secrets/open_webui_hf_token" ] || note "$case: HF_TOKEN_PATH is '$(env_of HF_TOKEN_PATH)'"
+else
+  [ "$(has_env HF_TOKEN_PATH)" = "false" ] || note "$case: HF_TOKEN_PATH renders although huggingFace.token.enabled is false"
+  grep -Fx open_webui_hf_token <<<"$svc_secrets" >/dev/null && note "$case: the Hugging Face token is mounted although huggingFace.token.enabled is false"
 fi
 
 # 8. The refusals, rendered from this chart with the renderer test-charts.sh exports, once,
