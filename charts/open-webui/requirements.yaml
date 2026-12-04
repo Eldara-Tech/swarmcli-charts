@@ -1,16 +1,14 @@
-# yamllint disable-file
-#
 # External resources this chart needs. Authoritative: every external network/secret the
 # rendered stack references must be listed here (swarmcli pre-flights it; CI enforces it via
 # scripts/requirements-check.sh). swarmcli renders this file with the release's values, so the
 # templated names track any override.
 #
-# Plain YAML with substitution, except extraNetworks: a user-supplied list needs a range, which
-# makes the raw file invalid YAML, hence the yamllint directive above (scripts/requirements-check.sh
-# parses the rendered file for every fixture). Every other entry is declared unconditionally:
-# one a given configuration does not use is never referenced by the manifest, and an
-# unreferenced declaration is inert. The stack's own internal overlay is not external, so it is
-# not here.
+# Plain YAML with substitution only. Every entry is declared unconditionally: one a given
+# configuration does not use is never referenced by the manifest, and an unreferenced
+# declaration is inert. The stack's own internal overlay is not external, so it is not here.
+# extraNetworks is a user-supplied list and needs a range. swarmcli before v1.13.0 parses this
+# file as raw YAML (Eldara-Tech/swarmcli#457), so the range rides in comments, as in
+# charts/swarmcli-cd: the raw file parses, and the rendered one keeps them as blank comments.
 networks:
   - name: "{{ .Values.exposure.network }}"
     driver: overlay
@@ -42,13 +40,13 @@ networks:
     attachable: true
     autoCreate: false
     description: "redis.mode=external only - overlay the Redis service is reachable on"
-{{- range .Values.extraNetworks }}
+  # {{ range .Values.extraNetworks }}
   - name: "{{ . }}"
     driver: overlay
     attachable: true
     autoCreate: false
     description: "extraNetworks entry - an existing overlay Open WebUI joins to reach a service on it; never created here"
-{{- end }}
+  # {{ end }}
   - name: "{{ .Values.metrics.network }}"
     driver: overlay
     attachable: true
