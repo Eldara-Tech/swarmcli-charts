@@ -67,7 +67,7 @@ temporal:
 rustfs:
   image:
     repository: rustfs/rustfs
-    tag: "1.0.5"
+    tag: "1.0.7"
 
 # Leave empty for released charts: Chart.Version rotates the immutable config.
 # For a local upgrade after changing files/FakeK8s.java, set a new value such as
