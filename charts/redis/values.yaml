@@ -98,7 +98,7 @@ metrics:
     # A concrete tag, not appVersion: this is a second image, and Renovate's
     # helm-values manager maintains pins written here. The -alpine variant, because
     # the default image has no shell to read the password from the mounted secret.
-    tag: "v1.93.0-alpine"
+    tag: "v1.99.0-alpine"
   username: exporter
   secretName: redis_exporter_password
   # External overlay the exporter shares with Prometheus. Only the exporter joins it,
