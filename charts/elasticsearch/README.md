@@ -3,9 +3,9 @@
 Elasticsearch, with Kibana in front of it, for Docker Swarm. Security is always on: every request
 authenticates, and every password comes from an external Swarm secret. It runs as one node by
 default, or as a 3- or 5-node cluster with TLS between the nodes. Each node is a Swarm service of
-its own (`elasticsearch-1` … `elasticsearch-N`) with its own volume and node pin. Kibana logs in as
-the built-in `kibana_system` user and is routed through Traefik by default. Elasticsearch publishes
-no port by default; applications reach it over a shared overlay.
+its own (`elasticsearch-1` … `elasticsearch-N`) with its own volume and node pin. Kibana connects
+to Elasticsearch as the built-in `kibana_system` user and is routed through Traefik by default.
+Elasticsearch publishes no port by default; applications reach it over a shared overlay.
 
 ## Prerequisites
 
@@ -70,8 +70,9 @@ swarmcli charts install elasticsearch swarmcli-charts/elasticsearch \
   --set kibana.ingress.host=kibana.example.com
 ```
 
-Log in to Kibana as `elastic` with the password from `elasticsearch_elastic_password`. After that,
-create named users for people in **Stack Management → Users** instead of sharing the superuser.
+Log in to Kibana as `elastic` with the password from `elasticsearch_elastic_password`. Not as
+`kibana_system`: that is Kibana's own service user, with no access to the UI. After that, create
+named users for people in **Stack Management → Users** instead of sharing the superuser.
 
 The first start takes a minute or two. A cluster node waits up to 30 seconds for the others before
 it opens its REST API, and Kibana then sets up its indices. `swarmcli charts status elasticsearch`
