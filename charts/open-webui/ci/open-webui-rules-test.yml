@@ -1,0 +1,126 @@
+# promtool unit tests for monitoring/open-webui-rules.yml, which the chart ships for operators to
+# load into their Prometheus but does not deploy itself. ci/e2e-check.sh runs them with a pinned
+# prom/prometheus image's promtool in the metrics case.
+#
+# One release per failure. Three must raise nothing: `ok` serves 1 request/s with 1.7% of it
+# 5xx, fast; `idle` has served nothing but the healthcheck, whose /health probes are left out
+# of every ratio; `quiet` answers half its requests 5xx, but only 2 a minute, under the traffic
+# floor. `down` has a collector that answers and no Open WebUI pushing to it, `errors` answers
+# 10% of 1 request/s with 500, and `slow` answers 1 request/s with a p95 of 4850 ms.
+rule_files:
+  - ../monitoring/open-webui-rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      # Every release's collector answers throughout.
+      - series: 'up{job="ok_open-webui-metrics",instance="10.0.9.5:8889",stack="ok"}'
+        values: '1x35'
+      - series: 'up{job="idle_open-webui-metrics",instance="10.0.9.6:8889",stack="idle"}'
+        values: '1x35'
+      - series: 'up{job="quiet_open-webui-metrics",instance="10.0.9.7:8889",stack="quiet"}'
+        values: '1x35'
+      - series: 'up{job="down_open-webui-metrics",instance="10.0.1.5:8889",stack="down"}'
+        values: '1x35'
+      - series: 'up{job="errors_open-webui-metrics",instance="10.0.2.5:8889",stack="errors"}'
+        values: '1x35'
+      - series: 'up{job="slow_open-webui-metrics",instance="10.0.3.5:8889",stack="slow"}'
+        values: '1x35'
+      # The users gauge, from every release whose Open WebUI pushes, i.e. all but `down`.
+      - series: 'webui_users_total{job="ok_open-webui-metrics",stack="ok",exported_job="open-webui",exported_instance="1"}'
+        values: '3x35'
+      - series: 'webui_users_total{job="idle_open-webui-metrics",stack="idle",exported_job="open-webui",exported_instance="1"}'
+        values: '1x35'
+      - series: 'webui_users_total{job="quiet_open-webui-metrics",stack="quiet",exported_job="open-webui",exported_instance="1"}'
+        values: '1x35'
+      - series: 'webui_users_total{job="errors_open-webui-metrics",stack="errors",exported_job="open-webui",exported_instance="1"}'
+        values: '5x35'
+      - series: 'webui_users_total{job="slow_open-webui-metrics",stack="slow",exported_job="open-webui",exported_instance="1"}'
+        values: '5x35'
+      # Healthcheck probes: 2 a minute, all 200, on every pushing release.
+      - series: 'http_server_requests_total{job="ok_open-webui-metrics",stack="ok",http_method="GET",http_route="/health",http_status_code="200",exported_instance="1"}'
+        values: '0+2x35'
+      - series: 'http_server_requests_total{job="idle_open-webui-metrics",stack="idle",http_method="GET",http_route="/health",http_status_code="200",exported_instance="1"}'
+        values: '0+2x35'
+      - series: 'http_server_requests_total{job="errors_open-webui-metrics",stack="errors",http_method="GET",http_route="/health",http_status_code="200",exported_instance="1"}'
+        values: '0+2x35'
+      # ok: 59 answers a minute 200 and 1 answered 500, all under 100 ms.
+      - series: 'http_server_requests_total{job="ok_open-webui-metrics",stack="ok",http_method="GET",http_route="/api/models",http_status_code="200",exported_instance="1"}'
+        values: '0+59x35'
+      - series: 'http_server_requests_total{job="ok_open-webui-metrics",stack="ok",http_method="GET",http_route="/api/models",http_status_code="500",exported_instance="1"}'
+        values: '0+1x35'
+      - series: 'http_server_duration_milliseconds_bucket{job="ok_open-webui-metrics",stack="ok",http_method="GET",http_route="/api/models",http_status_code="200",exported_instance="1",le="100"}'
+        values: '0+60x35'
+      - series: 'http_server_duration_milliseconds_bucket{job="ok_open-webui-metrics",stack="ok",http_method="GET",http_route="/api/models",http_status_code="200",exported_instance="1",le="+Inf"}'
+        values: '0+60x35'
+      - series: 'http_server_duration_milliseconds_count{job="ok_open-webui-metrics",stack="ok",http_method="GET",http_route="/api/models",http_status_code="200",exported_instance="1"}'
+        values: '0+60x35'
+      # quiet: half of 2 answers a minute are 500.
+      - series: 'http_server_requests_total{job="quiet_open-webui-metrics",stack="quiet",http_method="POST",http_route="/api/chat/completions",http_status_code="200",exported_instance="1"}'
+        values: '0+1x35'
+      - series: 'http_server_requests_total{job="quiet_open-webui-metrics",stack="quiet",http_method="POST",http_route="/api/chat/completions",http_status_code="500",exported_instance="1"}'
+        values: '0+1x35'
+      # errors: 54 answers a minute 200 and 6 answered 500.
+      - series: 'http_server_requests_total{job="errors_open-webui-metrics",stack="errors",http_method="GET",http_route="/api/models",http_status_code="200",exported_instance="1"}'
+        values: '0+54x35'
+      - series: 'http_server_requests_total{job="errors_open-webui-metrics",stack="errors",http_method="GET",http_route="/api/models",http_status_code="500",exported_instance="1"}'
+        values: '0+6x35'
+      # slow: 60 answers a minute, 10 within 2.5 s and the other 50 within 5 s.
+      - series: 'http_server_requests_total{job="slow_open-webui-metrics",stack="slow",http_method="GET",http_route="/api/models",http_status_code="200",exported_instance="1"}'
+        values: '0+60x35'
+      - series: 'http_server_duration_milliseconds_bucket{job="slow_open-webui-metrics",stack="slow",http_method="GET",http_route="/api/models",http_status_code="200",exported_instance="1",le="100"}'
+        values: '0+0x35'
+      - series: 'http_server_duration_milliseconds_bucket{job="slow_open-webui-metrics",stack="slow",http_method="GET",http_route="/api/models",http_status_code="200",exported_instance="1",le="2500"}'
+        values: '0+10x35'
+      - series: 'http_server_duration_milliseconds_bucket{job="slow_open-webui-metrics",stack="slow",http_method="GET",http_route="/api/models",http_status_code="200",exported_instance="1",le="5000"}'
+        values: '0+60x35'
+      - series: 'http_server_duration_milliseconds_bucket{job="slow_open-webui-metrics",stack="slow",http_method="GET",http_route="/api/models",http_status_code="200",exported_instance="1",le="+Inf"}'
+        values: '0+60x35'
+      - series: 'http_server_duration_milliseconds_count{job="slow_open-webui-metrics",stack="slow",http_method="GET",http_route="/api/models",http_status_code="200",exported_instance="1"}'
+        values: '0+60x35'
+
+    alert_rule_test:
+      # Pending until `for` runs out.
+      - eval_time: 9m
+        alertname: OpenWebUINotReporting
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: OpenWebUIServerErrors
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: OpenWebUISlowResponses
+        exp_alerts: []
+
+      # Then each fires for its own release only.
+      - eval_time: 10m
+        alertname: OpenWebUINotReporting
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              stack: down
+              job: down_open-webui-metrics
+            exp_annotations:
+              summary: 'Open WebUI down has stopped reporting metrics'
+              description: 'down_open-webui-metrics is up but has received no user counts from Open WebUI for 15 minutes: its tasks are down or restarting, they cannot reach the database, or their OTLP export failed (docker service logs down_open-webui).'
+      - eval_time: 11m
+        alertname: OpenWebUIServerErrors
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              stack: errors
+              job: errors_open-webui-metrics
+            exp_annotations:
+              summary: 'Open WebUI errors is failing requests'
+              description: '10% of the requests Open WebUI errors answered in the last 5 minutes, health checks left out, were 5xx.'
+      - eval_time: 16m
+        alertname: OpenWebUISlowResponses
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              stack: slow
+              job: slow_open-webui-metrics
+            exp_annotations:
+              summary: 'Open WebUI slow is answering slowly'
+              description: 'Open WebUI slow took 4850 ms or more to answer 5% of its requests over the last 5 minutes, health checks left out.'

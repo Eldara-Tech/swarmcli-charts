@@ -5,6 +5,9 @@
 {{- $consoleRouted := and $console (eq .Values.console.exposure.mode "traefik") -}}
 {{- $consolePublished := and $console (eq .Values.console.exposure.mode "published") -}}
 {{- $oidc := .Values.console.oidc.enabled -}}
+{{- /* console.oidc.selfHeal is on unless set false: values stored by a chart version without
+       it, reused with --reuse-values, have no such key. */ -}}
+{{- $selfHeal := and $oidc (or (not (hasKey .Values.console.oidc "selfHeal")) .Values.console.oidc.selfHeal) -}}
 {{- $metrics := .Values.metrics.enabled -}}
 {{- /* mode: standalone renders one service, distributed one per peer. Only "distributed" is
        ever tested for: a release upgraded with --reuse-values from a chart version without
@@ -298,6 +301,20 @@ services:
     #    logged rather than taking the server down with it. curl reads the key pair from a
     #    config on stdin (`-K -`, written by the printf builtin), so it never appears in an
     #    argv.
+    #  * With console.oidc.selfHeal, a background loop restarts the server when it has lost
+    #    its OIDC provider for good. RustFS discovers the provider once, at start, and retries
+    #    a failure only after no connection, a timeout, a 5xx, 408 or 429; any other answer,
+    #    such as the 404 an edge proxy gives while the provider is still starting, leaves it
+    #    without single sign-on until it restarts. Every 30 seconds the loop asks the server's
+    #    own login endpoint; once the server answers, anything but "provider not discovered"
+    #    ends the loop, since a discovered provider is never dropped. While it is undiscovered,
+    #    the loop has RustFS validate the provider, a signed admin call running RustFS's own
+    #    discovery with its outbound policy and CAs, and only after that has succeeded for 3
+    #    minutes, past RustFS's own retries, sends SIGTERM to PID 1, so Swarm starts a new
+    #    task. A provider still down, or a configuration RustFS refuses, fails the validation
+    #    and restarts nothing. In distributed mode a peer restarts only while every other peer
+    #    is ready and no lower-numbered peer is itself without the provider: one at a time,
+    #    lowest first.
     #  * `exec` hands PID 1 to the image's entrypoint, which execs rustfs, so SIGTERM
     #    reaches the server itself.
     entrypoint:
@@ -330,6 +347,47 @@ services:
         code="$$(printf 'user = "%s:%s"\n' "$$key" "$$sec" | curl -K - -s -o /dev/null -w '%{http_code}' --max-time 10 --aws-sigv4 "aws:amz:$${RUSTFS_REGION:-us-east-1}:s3" -X PUT "http://127.0.0.1:{{ $port }}/$$b" || true)";
         done;
         echo "bucket $$b: ready (HTTP $$code)";
+        done
+        ) &
+{{- end }}
+{{- if $selfHeal }}
+        (
+        key="$$(tr -d '[:space:]' < "$$RUSTFS_ACCESS_KEY_FILE" | sed 's/[\\"]/\\&/g')";
+        sec="$$(tr -d '[:space:]' < "$$RUSTFS_SECRET_KEY_FILE" | sed 's/[\\"]/\\&/g')";
+        body="$$(printf '{"provider_id":"default","config_url":"%s","client_id":"%s"}' "$$(printf '%s' "$$RUSTFS_IDENTITY_OPENID_CONFIG_URL" | sed 's/[\\"]/\\&/g')" "$$(printf '%s' "$$RUSTFS_IDENTITY_OPENID_CLIENT_ID" | sed 's/[\\"]/\\&/g')")";
+        api=http://127.0.0.1:{{ $port }}/rustfs/admin/v3/oidc;
+        since=0;
+        while sleep 30; do
+        case "$$(curl -s --max-time 10 -w ' %{http_code}' "$$api/authorize/default" || true)" in
+        *"provider not discovered"*) ;;
+        *" 000"|*" 5"??) since=0; continue ;;
+        *) exit 0 ;;
+        esac;
+        if [ "$$(printf 'user = "%s:%s"\n' "$$key" "$$sec" | curl -K - -s -o /dev/null -w '%{http_code}' --max-time 150 --aws-sigv4 "aws:amz:$${RUSTFS_REGION:-us-east-1}:s3" -H 'Content-Type: application/json' -X POST --data "$$body" "$$api/validate" || true)" != 200 ]; then since=0; continue; fi;
+        now="$$(date +%s)";
+        if [ "$$since" = 0 ]; then since="$$now"; fi;
+        if [ "$$((now - since))" -lt 180 ]; then continue; fi;
+{{- if $distributed }}
+{{- $others := list }}
+{{- $lower := list }}
+{{- range $m := until $peers }}
+{{-   if ne (add1 $m) $n }}{{ $others = append $others (add1 $m) }}{{ end }}
+{{-   if lt (add1 $m) $n }}{{ $lower = append $lower (add1 $m) }}{{ end }}
+{{- end }}
+        ok=1;
+        for m in {{ join " " $others }}; do
+        if [ "$$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://{{ $alias }}-$$m:{{ $port }}/health/ready" || true)" != 200 ]; then ok=""; fi;
+        done;
+{{- if $lower }}
+        for m in {{ join " " $lower }}; do
+        case "$$(curl -s --max-time 10 "http://{{ $alias }}-$$m:{{ $port }}/rustfs/admin/v3/oidc/authorize/default" || true)" in *"provider not discovered"*) ok="" ;; esac;
+        done;
+{{- end }}
+        if [ -z "$$ok" ]; then continue; fi;
+{{- end }}
+        echo "console.oidc.selfHeal: RustFS has had no OIDC provider since its discovery at start failed, and the provider has passed its validation for 3 minutes - restarting so RustFS discovers it again" >&2;
+        kill -TERM 1;
+        exit 0;
         done
         ) &
 {{- end }}
@@ -665,7 +723,8 @@ services:
   #
   # Each peer is addressed by tasks.<release>_<service>, the task itself, as postgres-patroni's
   # proxy does: a stopping peer's VIP loses its backend before the process stops, and
-  # connections to it hang, while the task's own address still answers, or refuses at once.
+  # connections to it hang, while the task's own address answers until the peer stops
+  # listening, and then fails the connection within timeout connect.
   rustfs-node-proxy:
     image: {{ .Values.nodeProxy.image.repository }}:{{ .Values.nodeProxy.image.tag }}
     networks:
@@ -692,13 +751,22 @@ services:
         # reschedules, and init-addr none lets it start before any peer is in DNS.
         resolvers docker
           nameserver dns 127.0.0.11:53
+          # A peer whose task leaves DNS goes into maintenance within two seconds, long before
+          # its replacement passes the healthcheck that puts it back in DNS. With the default
+          # 30s it never does, and HAProxy keeps a server's state across an address change, so
+          # the replacement would take connections as up before its first check, answered 503.
+          hold nx 1s
+          hold other 1s
         defaults
           mode tcp
           log global
           # Only connections that fail: a FUSE mount opens many, and each would be a line, and
           # the container healthcheck's probe of the health frontend would be an error each time.
           option tcplog
+{{- /* nodeProxy.logAllConnections logs every connection, with the peer it went to. */}}
+{{- if not .Values.nodeProxy.logAllConnections }}
           option dontlog-normal
+{{- end }}
           option dontlognull
           # Overlay connects are local: a peer that does not answer within a second is gone,
           # and every retry goes to another peer.
@@ -710,10 +778,12 @@ services:
           timeout client 10m
           timeout server 10m
           # observe layer4: a failed connection marks the peer down without waiting for its
-          # checks. shutdown-sessions: a peer marked down loses its open connections too, so
-          # clients holding them reconnect to a ready peer rather than keep failing on one
-          # that is alive but not ready.
-          default-server inter 2s fall 2 rise 2 observe layer4 error-limit 1 on-error mark-down on-marked-down shutdown-sessions resolvers docker resolve-prefer ipv4 init-addr none
+          # checks, and goes to another peer. No on-marked-down shutdown-sessions: that
+          # connection is still the peer's when it is marked down, so it would be cut rather
+          # than passed on, at every stop of a peer. A stopping peer closes its own.
+          # init-state down: a peer leaving maintenance, as its replacement or at the proxy's
+          # start, gets connections only once its /health/ready check passes.
+          default-server inter 2s fall 2 rise 2 observe layer4 error-limit 1 on-error mark-down resolvers docker resolve-prefer ipv4 init-addr none init-state down
         # What the container healthcheck connects to.
         frontend health
           mode http

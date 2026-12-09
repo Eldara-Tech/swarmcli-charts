@@ -1,0 +1,15 @@
+# Single sign-on against the stub OpenID provider ci/e2e-setup.sh stands up on traefik-public,
+# over https with a certificate from a private CA that reaches Open WebUI through caBundle.
+# Open WebUI fetches discovery at the first login request, so ci/e2e-check.sh makes one and
+# asserts the redirect it answers with, which also proves the CA is trusted.
+ingress:
+  host: open-webui-oidc.e2e.test
+persistence:
+  enabled: false
+oidc:
+  enabled: true
+  providerUrl: https://owui-e2e-idp:8443/realms/e2e/.well-known/openid-configuration
+  clientId: open-webui-e2e
+  providerName: E2E
+caBundle:
+  enabled: true

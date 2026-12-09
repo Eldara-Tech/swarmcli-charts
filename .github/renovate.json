@@ -23,7 +23,7 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Chart.yaml appVersion is the real image pin: every chart ships image.tag: '' and the template falls back to .Chart.AppVersion. The built-in helm-values manager separately covers the values.yaml that DO pin a concrete tag: superset's embedded redis, zammad's embedded postgres/redis/memcached/elasticsearch and swarmcli-cd's git-sync sidecar (image: {repository, tag} blocks), plus ollama's model-preload init image (a bare `modelInitImage:` scalar, caught because helm-values' inline heuristic matches any key ending /image$/i). Charts with tag: '' extract a dep with no currentValue, which is non-actionable, so the default helm-values pattern needs no narrowing.",
+      "description": "Chart.yaml appVersion is the real image pin: every chart ships image.tag: '' and the template falls back to .Chart.AppVersion. The built-in helm-values manager separately covers the values.yaml that DO pin a concrete tag: superset's embedded redis, zammad's embedded postgres/redis/memcached/elasticsearch and swarmcli-cd's git-sync sidecar (image: {repository, tag} blocks), plus ollama's model-preload init image and API-key gateway image (bare `modelInitImage:` and `auth.image:` scalars, caught because helm-values' inline heuristic matches any key ending /image$/i). Charts with tag: '' extract a dep with no currentValue, which is non-actionable, so the default helm-values pattern needs no narrowing.",
       "managerFilePatterns": ["/(^|/)Chart\\.yaml$/"],
       "matchStrings": [
         "#\\s*renovate:\\s*image=(?<depName>\\S+)[^\\S\\n]*\\n\\s*appVersion:\\s*[\"']?(?<currentValue>[^\"'\\s]+)[\"']?"
@@ -83,6 +83,13 @@
     },
 
     {
+      "description": "searxng ships calver with a commit suffix (2026.12.3-44427d4a8). docker versioning reads the hash as a compatibility suffix, which differs on every tag, so it would never offer an update; this regex compares the date alone.",
+      "matchDepNames": ["searxng/searxng"],
+      "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-[0-9a-f]+$",
+      "labels": ["dependencies", "calver"]
+    },
+
+    {
       "description": "Per-chart semantic commit scope, matching the repo's feat(redis):/fix(traefik): convention.",
       "matchFileNames": ["charts/gitlab/**"],
       "semanticCommitScope": "gitlab"
@@ -97,6 +104,7 @@
     { "matchFileNames": ["charts/mariadb-galera/**"], "semanticCommitScope": "mariadb-galera" },
     { "matchFileNames": ["charts/mongodb/**"], "semanticCommitScope": "mongodb" },
     { "matchFileNames": ["charts/ollama/**"], "semanticCommitScope": "ollama" },
+    { "matchFileNames": ["charts/open-webui/**"], "semanticCommitScope": "open-webui" },
     { "matchFileNames": ["charts/openclaw/**"], "semanticCommitScope": "openclaw" },
     { "matchFileNames": ["charts/postgres/**"], "semanticCommitScope": "postgres" },
     { "matchFileNames": ["charts/postgres-patroni/**"], "semanticCommitScope": "postgres-patroni" },
@@ -104,6 +112,7 @@
     { "matchFileNames": ["charts/redis/**"], "semanticCommitScope": "redis" },
     { "matchFileNames": ["charts/renovate/**"], "semanticCommitScope": "renovate" },
     { "matchFileNames": ["charts/rustfs/**"], "semanticCommitScope": "rustfs" },
+    { "matchFileNames": ["charts/searxng/**"], "semanticCommitScope": "searxng" },
     { "matchFileNames": ["charts/seaweedfs/**"], "semanticCommitScope": "seaweedfs" },
     { "matchFileNames": ["charts/superset/**"], "semanticCommitScope": "superset" },
     { "matchFileNames": ["charts/swarm-cronjob/**"], "semanticCommitScope": "swarm-cronjob" },

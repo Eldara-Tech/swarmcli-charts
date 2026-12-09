@@ -1,0 +1,2 @@
+# Default render case: SQLite on the node-pinned volume, Traefik exposure, no backends.
+# ci/e2e-check.sh runs the README's backup and restore against it, and checks the CORS origin.

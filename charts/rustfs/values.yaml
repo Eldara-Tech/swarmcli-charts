@@ -125,6 +125,11 @@ console:
     rolesClaim: roles
     emailClaim: email
     usernameClaim: preferred_username
+    # Restart a server (in distributed mode, a peer) whose discovery at start failed in a
+    # way RustFS never retries, such as a 404 while the provider was still starting, once
+    # RustFS validates the provider again; peers restart one at a time (README "Single
+    # sign-on"). false leaves that restart to you.
+    selfHeal: true
 
 # Buckets created once the store accepts writes, if they do not exist yet (an existing
 # bucket is left alone, so restarts are safe). Clients such as the GitLab Runner cache
@@ -269,6 +274,9 @@ nodeProxy:
   resources:
     limits:
       memory: ""
+  # Log every connection, with the peer it went to and its timers, not only the ones that
+  # fail. One line per connection, so for finding where a slow request went.
+  logAllConnections: false
 
 # Open-file limit for the RustFS process. Below 16384 RustFS disables its per-disk
 # file-descriptor cache, which costs performance. 0 leaves the daemon's default.
@@ -308,7 +316,7 @@ metrics:
     repository: otel/opentelemetry-collector
     # A concrete tag, not appVersion: this is a second image, and Renovate's
     # helm-values manager maintains pins written here.
-    tag: "0.164.0"
+    tag: "0.165.0"
   # External overlay the collector shares with Prometheus. Only the collector joins it,
   # never RustFS. requirements.yaml declares it autoCreate:true.
   network: monitoring

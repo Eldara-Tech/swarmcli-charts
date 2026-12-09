@@ -1,0 +1,7 @@
+# Render-only (ci/e2e-render-only): the limiter on an external, password-protected Valkey.
+# ci/render-check.sh asserts the password reaches SEARXNG_VALKEY_URL percent-encoded, from the
+# wrapper, never the environment.
+limiter:
+  enabled: true
+valkey:
+  mode: external

@@ -25,10 +25,13 @@
 #     over all four, and the signed round trip works through it;
 #   * `console-edge`: the console is routed through the traefik chart, its sticky cookie
 #     keeps a browser on one peer, and the S3 host is not routed;
-#   * `oidc`: every peer discovered the stub provider under the chart's default label, the
-#     login redirects to its authorization endpoint with the chart's client id and callback
-#     (a spoofed Host cannot move it), and the client secret reached the server's
-#     environment but not `docker inspect`;
+#   * `oidc`: a 404 for the discovery document at start leaves every peer without the
+#     provider, nothing restarts while the 404 lasts, and console.oidc.selfHeal restarts
+#     each peer exactly once after the document appears, one at a time from peer 1, past
+#     its 3-minute hold. Then every peer discovered the stub provider under the chart's
+#     default label, the login redirects to its authorization endpoint with the chart's
+#     client id and callback (a spoofed Host cannot move it), and the client secret reached
+#     the server's environment but not `docker inspect`;
 #   * the raised open-file limit reached each peer, and its log reaches `docker service logs`;
 #   * `metrics`: the collector serves, on the monitoring overlay, every RustFS metric the
 #     alert rules and the dashboard read, from all four peers; no peer is on that overlay
@@ -40,7 +43,8 @@
 # the bootstrap passes again over the buckets that now exist. `lifecycle` drives
 # `swarmcli charts upgrade` itself: an upgrade rolling every peer one at a time while two
 # clients keep writing, one through the shared alias and one through nodeProxy's port on the
-# node, then every peer stopped together and started again.
+# node, with nodeProxy cutting none of its connections, then every peer stopped together and
+# started again.
 set -euo pipefail
 
 release="$1"
@@ -99,7 +103,25 @@ diagnose() {
     docker service ps "$(svc "$n")" --no-trunc 2>/dev/null | sed -n '1,4p' | sed 's/^/    /' || true
     docker service logs --tail 15 "$(svc "$n")" 2>&1 | sed 's/^/    /' || true
   done
+  # nodeProxy logs only the connections that failed, and its peers going down and up.
+  if docker service inspect "$(svc node-proxy)" >/dev/null 2>&1; then
+    docker service logs --timestamps --tail 40 "$(svc node-proxy)" 2>&1 | sed 's/^/    /' || true
+  fi
+  # Around each failed write through nodeProxy, every peer's and the proxy's whole log, which
+  # the tails above miss: the proxy's line names the peer that held the write (the lifecycle
+  # fixture logs every connection), and the peers' say what they waited on meanwhile.
+  for t in $failed_at; do
+    echo "    --- every log line from $(iso $((t - 5))) to $(iso $((t + 10))), around a failed write ---"
+    for unit in $PEERS node-proxy; do
+      docker service logs --timestamps --since "$(iso $((t - 5)))Z" "$(svc "$unit")" 2>&1 \
+        | awk -v until="$(iso $((t + 10)))" '$1 < until' | LC_ALL=C sort | sed 's/^/    /' || true
+    done
+  done
 }
+# Seconds since the epoch as UTC "YYYY-MM-DDTHH:MM:SS", with GNU date or BSD date.
+iso() { date -u -d "@$1" +%FT%T 2>/dev/null || date -u -r "$1" +%FT%T; }
+# The epoch second each failed nodeProxy write started at, set by `lifecycle` before it fails.
+failed_at=""
 die() { echo "  FAIL: $*"; diagnose; exit 1; }
 
 # ── the store answers at all (the edge may still be discovering it) ────────────────────
@@ -320,8 +342,54 @@ if [ "$case" = "console-edge" ]; then
   edge_assert_unrouted s3.example.com || die "ingress.host is routed although exposure.mode is none"
 fi
 
-# ── oidc: every peer loaded the stub provider, and the login goes to it ──────────────
+# ── oidc: a 404 at start, then console.oidc.selfHeal, one peer at a time ─────────────
+# ci/e2e-setup.sh starts the stub with a 404 for its discovery document, which RustFS never
+# retries. Every peer must run without the provider, none restart while the 404 lasts, and
+# once the document appears each must restart exactly once: peer 1 no sooner than the
+# loop's 3-minute hold, and each next peer only after the previous one's new task was
+# running. Timestamps are the daemon's clock throughout.
+task_epoch() { docker inspect --format '{{json .Status.Timestamp}}' "$1" | jq -r 'sub("\\.[0-9]+";"") | fromdateiso8601'; }
+tasks_of() { docker service ps -q "$(svc "$1")" | wc -l | tr -d ' '; }
 if [ "$case" = "oidc" ]; then
+  for n in $PEERS; do
+    got="$(cr "http://${alias}-$n:9001/rustfs/admin/v3/oidc/authorize/default" 2>/dev/null || true)"
+    grep -F 'provider not discovered: default' <<<"$got" >/dev/null \
+      || die "with a 404 for the discovery document at start, peer $n's login answered '${got:-<empty>}', not 'provider not discovered: default'"
+  done
+  echo "  ok: a 404 at start left every peer without the provider"
+  # 3.5 minutes: past the hold, so a restart the failed validation does not stop would show.
+  sleep 210
+  for n in $PEERS; do
+    [ "$(tasks_of "$n")" = 1 ] || die "peer $n was restarted while its provider still answered 404"
+  done
+  echo "  ok: no peer restarted in 3.5 minutes while the provider answered 404"
+  idp="$(docker ps -q -f label=com.docker.swarm.service.name=rustfs-e2e-idp | sed -n 1p)"
+  served="$(docker exec "$idp" sh -c 'printf "%s" "$DISCOVERY" > /www/realms/e2e/.well-known/openid-configuration && date +%s')" \
+    || die "could not write the stub's discovery document"
+  healed=""
+  for _ in $(seq 1 150); do
+    healed=1
+    for n in $PEERS; do
+      [ "$(tasks_of "$n")" = 2 ] && [ "$(cr_code "http://${alias}-$n:9001/rustfs/admin/v3/oidc/authorize/default")" = 302 ] \
+        || { healed=""; break; }
+    done
+    [ -n "$healed" ] && break
+    sleep 5
+  done
+  [ -n "$healed" ] || die "after the provider came up, not every peer restarted once and answers the login with a 302 (tasks: $(for n in $PEERS; do printf '%s ' "$(tasks_of "$n")"; done))"
+  prev_up=""
+  for n in $PEERS; do
+    stopped="$(task_epoch "$(docker service ps -q --filter desired-state=shutdown "$(svc "$n")" | sed -n 1p)")"
+    up="$(task_epoch "$(docker service ps -q --filter desired-state=running "$(svc "$n")" | sed -n 1p)")"
+    if [ -z "$prev_up" ]; then
+      [ $((stopped - served)) -ge 180 ] || die "peer 1 stopped $((stopped - served))s after its provider came up, inside the 3-minute hold"
+    else
+      [ "$stopped" -ge "$prev_up" ] || die "peer $n stopped $((prev_up - stopped))s before peer $((n - 1))'s new task was running: two peers were down at once"
+    fi
+    echo "  ok: peer $n stopped $((stopped - served))s after the provider came up, its new task running $((up - served))s after"
+    prev_up="$up"
+  done
+  echo "  ok: every peer restarted once, one at a time from peer 1, and discovered the provider"
   for n in $PEERS; do
     got="$(cr "http://${alias}-$n:9001/rustfs/admin/v3/oidc/providers" 2>/dev/null || true)"
     grep -F '"provider_id":"default"' <<<"$got" >/dev/null \
@@ -353,6 +421,9 @@ if [ "$case" = "oidc" ]; then
     fi
   done
   echo "  ok: the client secret is in every peer's environment and not in docker inspect of any service or task"
+  for n in $PEERS; do
+    [ "$(tasks_of "$n")" = 2 ] || die "peer $n restarted again although it has the provider"
+  done
 fi
 
 # ── bind-mount: each drive is its peer's host directory ───────────────────────────────
@@ -431,13 +502,15 @@ if [ "$case" = "lifecycle" ]; then
       --retry 5 --retry-all-errors --retry-delay 1 --aws-sigv4 '$SIG' --user '$KEY:$SECRET' \
       -X PUT --data-binary @- 'http://${alias}:9000/$bucket/w/'\$i; sleep 1; done" >/dev/null
   # A writer through nodeProxy, with one retry where the client above has five, and every
-  # write timed: the proxy itself must take new connections off a restarting peer within
-  # seconds, not leave them to the client's retries. Each line is "<n> <HTTP code> <seconds>".
+  # write timed. A write may take seconds without the proxy at fault: for about 5 s after a
+  # peer starts stopping, a PUT on a live peer waits for RustFS to give up on the one leaving
+  # (#368), so only a write that fails counts. Each line is "<n> <HTTP code> <seconds>
+  # <UTC start>", the start to match against the peers' and nodeProxy's logs.
   docker rm -f "$nwriter" >/dev/null 2>&1 || true
   docker run -d --name "$nwriter" --network host --entrypoint sh "$CURL_IMAGE" -c \
-    "i=0; while :; do i=\$((i+1)); s=\$(date +%s); c=\$(printf x | curl -s -o /dev/null -w '%{http_code}' --max-time 4 \
+    "i=0; while :; do i=\$((i+1)); s=\$(date +%s); t=\$(date -u +%T); c=\$(printf x | curl -s -o /dev/null -w '%{http_code}' --max-time 4 \
       --retry 1 --retry-all-errors --retry-delay 1 --aws-sigv4 '$SIG' --user '$KEY:$SECRET' \
-      -X PUT --data-binary @- 'http://127.0.0.1:9002/$bucket/n/'\$i); echo \"\$i \$c \$((\$(date +%s) - s))\"; sleep 1; done" >/dev/null
+      -X PUT --data-binary @- 'http://127.0.0.1:9002/$bucket/n/'\$i); echo \"\$i \$c \$((\$(date +%s) - s)) \$t\"; sleep 1; done" >/dev/null
   # Whether any peer reports the cluster writable, every 2 seconds: "-" when none does.
   (
     while :; do
@@ -451,6 +524,7 @@ if [ "$case" = "lifecycle" ]; then
   ) &
   sampler=$!
 
+  rolled_at="$(date -u +%FT%TZ)"
   before_tasks="$(for n in $PEERS; do task_of "$n"; done)"
   extra="$tmp/roll.yaml"
   printf 'extraEnv:\n  E2E_ROLL: "%s"\n' "$(date +%s)" >"$extra"
@@ -472,14 +546,34 @@ if [ "$case" = "lifecycle" ]; then
   [ "$total" -ge 30 ] || die "the writer finished only $total writes during the upgrade: $(tail -3 <<<"$writes" | tr '\n' ';')"
   [ "$failed" = "0" ] || die "$failed of $total writes failed during the upgrade, even with retries: $(grep -vE ' 200$' <<<"$writes" | sed -n 1,5p | tr '\n' ';')"
   echo "  ok: the upgrade gave every peer a new task while the cluster stayed writable at every sample, and all $total writes succeeded"
-  writes="$(grep -E '^[0-9]+ [0-9]+ [0-9]+$' <<<"$(docker logs "$nwriter" 2>&1 || true)" || true)"
+  writes="$(grep -E '^[0-9]+ [0-9]+ [0-9]+ [0-9:]+$' <<<"$(docker logs "$nwriter" 2>&1 || true)" || true)"
   total="$(grep -c . <<<"$writes" || true)"
   failed="$(awk '$2 != 200' <<<"$writes")"
-  slow="$(awk '$3 > 4' <<<"$writes")"
   [ "$total" -ge 30 ] || die "the writer through nodeProxy finished only $total writes during the upgrade: $(tail -3 <<<"$writes" | tr '\n' ';')"
-  [ -z "$failed" ] && [ -z "$slow" ] \
-    || die "writes through nodeProxy failed or took over 4s while the peers rolled (<n> <code> <s>): $(printf '%s\n' "$failed" "$slow" | sed '/^$/d' | sort -un | sed -n 1,8p | tr '\n' ';')"
-  echo "  ok: all $total writes through nodeProxy's port on the node succeeded within 4s while every peer rolled"
+  # Each such write's UTC start as an epoch second, for diagnose; at most 4 windows.
+  failed_at="$(printf '%s\n' "$failed" | awk -v now="$(date -u +%s)" \
+    'NF == 4 { split($4, h, ":"); t = int(now / 86400) * 86400 + h[1] * 3600 + h[2] * 60 + h[3]; if (t > now) t -= 86400; print t }' \
+    | sort -un | sed -n 1,4p | tr '\n' ' ')"
+  [ -z "$failed" ] \
+    || die "writes through nodeProxy failed while the peers rolled (<n> <code> <s> <UTC start>): $(sed -n 1,8p <<<"$failed" | tr '\n' ';')"
+  echo "  ok: all $total writes through nodeProxy's port on the node succeeded while every peer rolled, the slowest in $(awk 'm < $3 { m = $3 } END { print m + 0 }' <<<"$writes")s"
+  # The writer above retries once, which hides a proxy that cuts one connection at every
+  # stop of a peer. Its log names each one: termination state D, cut because a peer went down.
+  cut_off="$(docker service logs --raw "$(svc node-proxy)" 2>&1 | awk '$3 == "s3" && $7 ~ /^D/' || true)"
+  [ -z "$cut_off" ] || die "nodeProxy cut connections as it marked rolling peers down, instead of passing them to another peer: $(sed -n 1,4p <<<"$cut_off" | tr '\n' ';')"
+  echo "  ok: nodeProxy cut no connection while the peers rolled"
+  # haproxy keeps a server's state across an address change, so a replacement whose address
+  # arrives while its server counts up takes connections before its first check, answered
+  # 503. Each peer's new address must therefore arrive after its old one was dropped, in
+  # DNS maintenance: as "IP changed from '(none)'", never from the old address.
+  plog="$(docker service logs --raw --since "$rolled_at" "$(svc node-proxy)" 2>&1 || true)"
+  swapped="$(grep -E "^s3/rustfs-[0-9]+: IP changed from '[0-9]" <<<"$plog" || true)"
+  [ -z "$swapped" ] || die "nodeProxy swapped a rolled peer's address while it counted the peer up, so its replacement got connections unchecked: $(sed -n 1,4p <<<"$swapped" | tr '\n' ';')"
+  for n in $PEERS; do
+    grep -E "^s3/rustfs-$n: IP changed from '\(none\)'" <<<"$plog" >/dev/null \
+      || die "nodeProxy did not take peer $n into DNS maintenance and back while it rolled: $(grep -E "^(Server )?s3/rustfs-${n}[: ]" <<<"$plog" | tr '\n' ';')"
+  done
+  echo "  ok: nodeProxy dropped every rolling peer when it left DNS and checked its replacement before passing it connections"
   # Quorum alone does not tell one at a time from all at once on a cluster this small. The
   # order does: one at a time, each new task starts only after the one before has outlived
   # its 20s monitor window; all at once, they start within seconds of each other.

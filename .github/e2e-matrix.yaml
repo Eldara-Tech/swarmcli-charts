@@ -14,9 +14,10 @@ include:
   # regression guard and picks up the #63 edge-routing fixture automatically. Its
   # >=2 GB image + 120s health start period needs the 10m per-fixture budget.
   - { chart: openclaw,      cases: "",                                                                                timeout: 10m }
-  # airbyte: mock (oauth2-proxy), noauth (auth.mode none behind the traefik edge's basic auth)
-  # and login (Airbyte's own login through the edge), against the throwaway PostgreSQL, S3
-  # (SeaweedFS) and OIDC mock its ci/e2e-setup.sh stands up;
+  # airbyte: mock (oauth2-proxy, on the chart's bundled RustFS), noauth (auth.mode none behind
+  # the traefik edge's basic auth) and login (Airbyte's own login through the edge), both on an
+  # external S3 (SeaweedFS), against the throwaway PostgreSQL, S3 and OIDC mock its
+  # ci/e2e-setup.sh stands up;
   # ci/e2e-check.sh then runs a source-faker connection check through the launcher and FakeK8s.
   # Nine JVM/Temporal images plus the connector images it pulls on demand need the long budget.
   - { chart: airbyte,       cases: "mock noauth login",                                                               timeout: 15m }
@@ -42,10 +43,18 @@ include:
   # stands up the traefik chart and ci/e2e-check.sh routes /healthz through it. The other
   # fixtures are ci/e2e-render-only (an SSH forge, a real app-set repo, ACME, host paths).
   - { chart: swarmcli-cd,   cases: "default ephemeral published dir edge",                                            timeout: 6m  }
-  # redis: every fixture. `metrics` scrapes the exporter on the monitoring overlay, proves
+  # redis: every standalone fixture. `metrics` scrapes the exporter on the monitoring overlay, proves
   # no scrape command is denied, and that its ACL user reads INFO but is refused a key,
   # CONFIG GET and FLUSHALL; `metrics-no-auth` covers the exporter with no user or secret.
   - { chart: redis,         cases: "default no-auth ephemeral bind-mount published-port metrics metrics-no-auth",     timeout: 6m  }
+  # redis sentinel mode, a job of its own: three peers and three Sentinels on the one node.
+  # `sentinel` (pinned, persistent) proves replication, the Sentinels' default user refused
+  # everything but discovery from another container, a Sentinel restart without a ghost, a
+  # failover the old master rejoins as a replica, and a master whose volume was lost waiting
+  # for a promotion instead of being copied empty; `sentinel-ephemeral` the restart without a
+  # saved file; `sentinel-metrics` one exporter per peer, exactly one reporting a master, and
+  # promtool on the replication alerts. sentinel-two-peers is render-checked in charts.yml.
+  - { chart: redis, name: "redis sentinel", cases: "sentinel sentinel-ephemeral sentinel-metrics",                    timeout: 10m }
   # bind-mount excluded from CI: MariaDB's healthcheck cannot authenticate on a
   # host bind-mounted datadir in this Swarm CI environment (it works on a named
   # volume, so all other fixtures pass); the host-path render is covered by
@@ -144,12 +153,31 @@ include:
   # chart and routes through it. `metrics` scrapes :9000/metrics from the monitoring
   # overlay, as Prometheus would, and asserts JVM and DB-pool series.
   - { chart: keycloak,      cases: "default tls-off none db-net-override start-dev published-http postgres edge metrics", timeout: 8m  }
-  # ollama: published (default) + ephemeral + none + edge. Excludes bind-mount (its
-  # host-path render is covered by charts.yml; still runs in local `make e2e`) and gpu
-  # (a GPU-less runner cannot schedule a generic-resources reservation — the GPU
-  # assertion is a render check in charts.yml via ci/render-check.sh). The large
+  # ollama: published (default) + ephemeral + none + edge + auth. edge and auth run behind the
+  # API-key gateway (through the traefik edge, and on the published port). Excludes
+  # bind-mount (its host-path render is covered by charts.yml; still runs in local
+  # `make e2e`) and gpu (a GPU-less runner cannot schedule a generic-resources reservation —
+  # the GPU assertion is a render check in charts.yml via ci/render-check.sh). The large
   # ollama/ollama image pull needs the 10m budget.
-  - { chart: ollama,        cases: "default ephemeral none edge",                                                    timeout: 10m }
+  - { chart: ollama,        cases: "default ephemeral none edge auth",                                               timeout: 10m }
+  # open-webui: the single shape. ci/e2e-setup.sh stands up PostgreSQL with a password that only
+  # a percent-encoded URL survives (postgres), a stub OpenID provider over https from a private
+  # CA (oidc), a mock Ollama and a mock SearXNG on overlays of their own (backend) and the
+  # traefik edge (edge); `default` runs the README's backup and restore and checks CORS;
+  # `metrics` scrapes the collector from the monitoring overlay and runs promtool on the alert
+  # rules. Excludes bind-mount (a bind
+  # mount hides the image's embedding model, so it downloads from Hugging Face) and none
+  # (covered by charts.yml); both still run in local `make e2e`. scaled-external is render-only.
+  # The ~1.6 GB image and its first-start migrations need the 12m budget.
+  - { chart: open-webui,    cases: "default ephemeral published postgres oidc backend edge metrics",                timeout: 12m }
+  # open-webui scaled, a job of its own: two replicas on a pgvector PostgreSQL, SeaweedFS S3 and
+  # the embedded Redis. ci/e2e-check.sh proves only slot 1 migrated and created the admin, and
+  # that a session and a file made through one task are served by the other.
+  - { chart: open-webui,    name: "open-webui scaled", cases: "scaled",                                             timeout: 15m }
+  # open-webui upgrade, a job of its own: the scaled shape installed at an older Open WebUI, then
+  # `swarmcli charts upgrade` to the chart's appVersion. ci/e2e-check.sh proves both tasks were
+  # replaced, only the new slot 1 migrated, and the session made before still signs in.
+  - { chart: open-webui,    name: "open-webui upgrade", cases: "upgrade",                                           timeout: 15m }
   # superset: the cheap subset. Every fixture needs the full backend (ci/e2e-setup.sh
   # stands up postgres + redis + the secrets), and each one deploys FOUR services off a
   # ~320 MB image that then pip-installs its DB driver and waits for alembic migrations —
@@ -227,6 +255,11 @@ include:
   # Prometheus would, repeats the anonymous-S3 and closed-internal-port probes from there, and
   # runs promtool on the shipped alert rules.
   - { chart: seaweedfs,     cases: "default buckets ephemeral published edge admin-edge oidc admin-oidc admin-oauth2 metrics", timeout: 6m  }
+  # searxng: every deployable fixture. Each one searches as Open WebUI does (JSON, from a client
+  # on searxng-net) and checks uid 977 and the key's absence from docker inspect; `limiter`
+  # proves the pass list lets that client through while a header-less request through the
+  # published port is refused. valkey-external and settings are render-only.
+  - { chart: searxng,       cases: "default published edge limiter",                                         timeout: 5m  }
   # rustfs: seaweedfs's first five plus two, for the same reason: RustFS converges just as well on
   # its public default rustfsadmin pair, so ci/e2e-check.sh proves from a client on the overlay
   # that anonymous, wrong-key and default-pair requests get 403, a signed PUT/GET round-trips and
@@ -235,8 +268,11 @@ include:
   # console and proves its UI answers; `edge` does the signed round trip path-style through the
   # traefik chart; `console-edge` routes only the console through it and proves the S3 host is
   # not routed; `oidc` proves single sign-on against a stub provider (discovery, the login
-  # redirect and its callback, the client secret reaching the process). traefik (labels only)
-  # and bind-mount are covered by charts.yml and run in a full local `make e2e`. `metrics`
+  # redirect and its callback, the client secret reaching the process), started with a 404
+  # that RustFS never retries, so console.oidc.selfHeal must restart the store once the
+  # provider answers, and not before (about 7 minutes; distributed: peer by peer, about 10).
+  # traefik (labels only) and bind-mount are covered by charts.yml and run in a full local
+  # `make e2e`. `metrics`
   # scrapes the OpenTelemetry Collector RustFS pushes to from the monitoring overlay, as
   # Prometheus would, for every metric the alert rules and dashboard read, and runs promtool.
   - { chart: rustfs,        cases: "default buckets ephemeral published edge console-edge oidc metrics",             timeout: 6m  }
@@ -304,3 +340,9 @@ include:
   # promtool; `oidc` follows a login to a stub provider. Nine images on the first pull, and
   # core migrates an empty database before it answers.
   - { chart: harbor,        cases: "published metrics oidc",                                                          timeout: 15m }
+  # harbor ha, a job of its own: two replicas of every stateless component, S3 (SeaweedFS) and
+  # the redis chart in sentinel mode, all stood up by ci/e2e-setup.sh. ci/e2e-check.sh proves
+  # every Redis client reaches the master through the Sentinels, then pushes and pulls through
+  # a rolling update of core (none may fail), a killed core and registry task, and a Redis
+  # failover. One node: a real node drain stays unproven here.
+  - { chart: harbor, name: "harbor ha", cases: "ha",                                                                timeout: 15m }

@@ -1,0 +1,255 @@
+{{- $valkeyMode := .Values.valkey.mode -}}
+{{- $valkeyAuth := and (eq $valkeyMode "external") .Values.valkey.auth.enabled -}}
+{{- $limiter := .Values.limiter.enabled -}}
+{{- if and $limiter (eq $valkeyMode "none") -}}
+{{- fail "limiter.enabled needs Valkey for its counters: set valkey.mode to embedded or external" -}}
+{{- end -}}
+version: "3.9"
+
+{{- $mode := .Values.exposure.mode }}
+{{- $router := .Values.traefik.routerName | default .Release.Name }}
+{{- $port := .Values.service.port | int }}
+{{- /* The stack's own overlay: the embedded Valkey is reachable only from this stack. */}}
+{{- $internal := eq $valkeyMode "embedded" }}
+
+{{- $networks := list .Values.network.name }}
+{{- if eq $mode "traefik" }}{{ $networks = append $networks .Values.exposure.network }}{{- end }}
+{{- if eq $valkeyMode "external" }}{{ $networks = append $networks .Values.valkey.network }}{{- end }}
+{{- $networks = $networks | uniq }}
+
+{{- $secrets := list .Values.secretKey.secretName }}
+{{- if $valkeyAuth }}{{ $secrets = append $secrets .Values.valkey.auth.secretName }}{{- end }}
+
+{{- /* settings.yml: upstream's defaults (use_default_settings), less the two engines that need
+       Tor, with the JSON output Open WebUI calls; then the operator's `settings` over them. It
+       reaches the shipped files/settings.yml.tmpl through the environment, which Swarm renders
+       into the config per task, so a change to it rolls the service like any other env change. */}}
+{{- $settings := dict
+      "use_default_settings" (dict "engines" (dict "remove" (list "ahmia" "torch")))
+      "search" (dict "formats" (list "html" "json"))
+}}
+{{- $settings = mergeOverwrite $settings (deepCopy .Values.settings) }}
+
+{{- /* Launch wrapper: SearXNG reads no secret from a file, so the key, and an external Valkey's
+       password, are read here from their mounted secrets and exported, then the image's own
+       entrypoint runs. `$$` escapes a `$` for compose, so the plaintext never lands in the
+       compose file or `docker inspect`. The password goes into a URL, so it is
+       percent-encoded first. */}}
+{{- $startup := list }}
+{{- if $valkeyAuth }}
+{{-   $startup = append $startup "urlenc() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(open(sys.argv[1]).read().rstrip(chr(10)), safe=str()))' \"$$1\"; }" }}
+{{- end }}
+{{- $startup = append $startup (printf "export SEARXNG_SECRET=\"$$(cat /run/secrets/%s)\"" .Values.secretKey.secretName) }}
+{{- if $valkeyAuth }}
+{{-   $startup = append $startup (printf "export SEARXNG_VALKEY_URL=\"valkey://:$$(urlenc /run/secrets/%s)@%s:%d/%d\"" .Values.valkey.auth.secretName .Values.valkey.host (.Values.valkey.port | int) (.Values.valkey.db | int)) }}
+{{- end }}
+{{- /* SearXNG pings Valkey once, at start, and without an answer runs with the limiter off for
+       the life of the process, saying so only in its log. So it starts only once Valkey takes
+       connections: the embedded one can start after it, and an external one can be down. */}}
+{{- if ne $valkeyMode "none" }}
+{{-   $vhost := ternary "valkey" .Values.valkey.host (eq $valkeyMode "embedded") }}
+{{-   $vport := ternary 6379 (.Values.valkey.port | int) (eq $valkeyMode "embedded") }}
+{{-   $startup = append $startup (printf "until python3 -c 'import socket, sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), 3)' %s %d 2>/dev/null; do echo \"searxng: waiting for Valkey at %s:%d\"; sleep 2; done" $vhost $vport $vhost $vport) }}
+{{- end }}
+{{- $startup = append $startup "exec /usr/local/searxng/entrypoint.sh" }}
+
+{{- /* Environment as a dict so extraEnv OVERRIDES a chart-managed key instead of emitting a
+       duplicate mapping key. */}}
+{{- $env := dict
+      "GRANIAN_PORT" $port
+      "SEARXNG_LIMITER" (ternary "true" "false" $limiter)
+      "SEARXNG_SETTINGS_YML" (toYaml $settings | replace "$" "$$")
+}}
+{{- with .Values.baseUrl }}{{ $env = mergeOverwrite $env (dict "SEARXNG_BASE_URL" .) }}{{ end }}
+{{- with .Values.contactUrl }}{{ $env = mergeOverwrite $env (dict "SEARXNG_CONTACT_URL" .) }}{{ end }}
+{{- if eq $valkeyMode "embedded" }}
+{{-   $env = mergeOverwrite $env (dict "SEARXNG_VALKEY_URL" "valkey://valkey:6379/0") }}
+{{- else if and (eq $valkeyMode "external") (not $valkeyAuth) }}
+{{-   $env = mergeOverwrite $env (dict "SEARXNG_VALKEY_URL" (printf "valkey://%s:%d/%d" .Values.valkey.host (.Values.valkey.port | int) (.Values.valkey.db | int))) }}
+{{- end }}
+{{- if $limiter }}
+{{-   $quoted := list }}
+{{-   range .Values.limiter.passIps }}{{ $quoted = append $quoted (. | quote) }}{{ end }}
+{{-   $trusted := list }}
+{{-   range .Values.limiter.trustedProxies }}{{ $trusted = append $trusted (. | quote) }}{{ end }}
+{{-   $env = mergeOverwrite $env (dict "SEARXNG_LIMITER_TOML" (printf "[botdetection]\ntrusted_proxies = [%s]\n\n[botdetection.ip_lists]\npass_ip = [%s]\n" (join ", " $trusted) (join ", " $quoted))) }}
+{{- end }}
+{{- $env = mergeOverwrite $env .Values.extraEnv }}
+
+services:
+  searxng:
+    image: {{ .Values.image.repository }}:{{ if .Values.image.tag }}{{ .Values.image.tag }}{{ else }}{{ .Chart.AppVersion }}{{ end }}
+    # The image's own searxng user. Its entrypoint then skips what needs root (chown of
+    # /etc/searxng and /var/cache/searxng, which the image already gives to that user, and
+    # update-ca-certificates). Configs and secrets mount world-readable, as by default.
+    user: "977:977"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - {{ join "; " $startup | quote }}
+    networks:
+{{- range $networks }}
+      - {{ . }}
+{{- end }}
+{{- if $internal }}
+      - internal
+{{- end }}
+{{- if eq $mode "published" }}
+    ports:
+      - target: {{ $port }}
+        published: {{ .Values.publish.port }}
+        protocol: tcp
+        mode: {{ .Values.publish.mode }}
+{{- end }}
+    configs:
+      - source: settings
+        target: /etc/searxng/settings.yml
+{{- if $limiter }}
+      - source: limiter
+        target: /etc/searxng/limiter.toml
+{{- end }}
+    secrets:
+{{- range $secrets }}
+      - {{ . }}
+{{- end }}
+    {{- /* JSON-quoted: a double-quoted YAML scalar would fold the newlines of the multi-line
+           values into spaces, where JSON's \n escapes survive. */}}
+    environment:
+{{- range $key, $val := $env }}
+      {{ $key }}: {{ $val | toString | toJson }}
+{{- end }}
+{{- if .Values.healthcheck.enabled }}
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - -O
+        - /dev/null
+        - http://127.0.0.1:{{ $port }}/healthz
+      interval: {{ .Values.healthcheck.interval }}
+      timeout: {{ .Values.healthcheck.timeout }}
+      retries: {{ .Values.healthcheck.retries }}
+      start_period: {{ .Values.healthcheck.startPeriod }}
+{{- end }}
+    deploy:
+      replicas: {{ .Values.replicas | int }}
+{{- if .Values.healthcheck.enabled }}
+      update_config:
+        monitor: {{ .Values.healthcheck.monitor }}
+{{- end }}
+{{- with .Values.placement.constraints }}
+      placement:
+        constraints:
+{{- range . }}
+          - {{ . }}
+{{- end }}
+{{- end }}
+{{- if or .Values.resources.limits.memory .Values.resources.reservations.memory }}
+      resources:
+{{- with .Values.resources.limits.memory }}
+        limits:
+          memory: {{ . | quote }}
+{{- end }}
+{{- with .Values.resources.reservations.memory }}
+        reservations:
+          memory: {{ . | quote }}
+{{- end }}
+{{- end }}
+      restart_policy:
+        condition: any
+{{- if or (eq $mode "traefik") .Values.labels }}
+      labels:
+{{- if eq $mode "traefik" }}
+        - "traefik.enable=true"
+        - "traefik.swarm.network={{ .Values.exposure.network }}"
+        - "traefik.constraint-label={{ .Values.traefik.constraintLabel }}"
+        - "traefik.http.routers.{{ $router }}-http.rule=Host(`{{ .Values.ingress.host }}`)"
+        - "traefik.http.routers.{{ $router }}-http.entrypoints={{ .Values.traefik.entrypoints.http }}"
+{{- if .Values.ingress.tls }}
+        - "traefik.http.routers.{{ $router }}-http.middlewares={{ .Values.traefik.redirectMiddleware }}"
+        - "traefik.http.routers.{{ $router }}-https.rule=Host(`{{ .Values.ingress.host }}`)"
+        - "traefik.http.routers.{{ $router }}-https.entrypoints={{ .Values.traefik.entrypoints.https }}"
+        - "traefik.http.routers.{{ $router }}-https.tls=true"
+        - "traefik.http.routers.{{ $router }}-https.tls.certresolver={{ .Values.traefik.certResolver }}"
+{{- end }}
+        - "traefik.http.services.{{ $router }}.loadbalancer.server.port={{ $port }}"
+{{- end }}
+{{- range $key, $val := .Values.labels }}
+        - "{{ $key }}={{ $val }}"
+{{- end }}
+{{- end }}
+
+{{- if eq $valkeyMode "embedded" }}
+
+  {{- /* The Valkey this chart runs itself (valkey.mode: embedded): EPHEMERAL, as in the superset
+         chart. Nothing is saved (--save "", no AOF), no volume, no pin, no password: the
+         stack's internal overlay is not attachable, so only this stack reaches it. */}}
+  valkey:
+    image: {{ .Values.valkey.image.repository }}:{{ .Values.valkey.image.tag }}
+    networks:
+      - internal
+    command:
+      - valkey-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - valkey-cli ping | grep -q PONG
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    deploy:
+      replicas: 1
+      update_config:
+        monitor: 90s
+{{- with .Values.placement.constraints }}
+      placement:
+        constraints:
+{{- range . }}
+          - {{ . }}
+{{- end }}
+{{- end }}
+      restart_policy:
+        condition: any
+{{- end }}
+
+{{- /* Both files are shipped templates whose content never changes, so the name rotates with
+       the chart version (CONTRIBUTING.md § Files a chart ships); what they render to comes
+       from the environment. */}}
+
+configs:
+  settings:
+    name: "{{ .Release.Name }}_settings_{{ .Chart.Version }}"
+    file: files/settings.yml.tmpl
+    template_driver: golang
+{{- if $limiter }}
+  limiter:
+    name: "{{ .Release.Name }}_limiter_{{ .Chart.Version }}"
+    file: files/limiter.toml
+    template_driver: golang
+{{- end }}
+
+secrets:
+{{- range $secrets }}
+  {{ . }}:
+    external: true
+{{- end }}
+
+networks:
+  {{ .Values.network.name }}:
+    external: true
+{{- range $networks }}
+{{-   if ne . $.Values.network.name }}
+  {{ . }}:
+    external: true
+{{-   end }}
+{{- end }}
+{{- if $internal }}
+  internal:
+    driver: overlay
+{{- end }}

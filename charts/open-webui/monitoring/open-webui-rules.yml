@@ -1,0 +1,74 @@
+# Open WebUI alerts for the metrics that metrics.enabled turns on: every Open WebUI task pushes
+# them over OTLP to the chart's OpenTelemetry Collector, which Prometheus scrapes. The chart
+# does not deploy them: hand the file to your Prometheus, e.g. the prometheus-stack chart's
+# prometheus.extraRules (README § Metrics).
+#
+# Each alert selects the collector's job, <release>_open-webui-metrics, the service
+# prometheus-stack's discovery takes the `job` label from, and groups by the `stack` and `job`
+# labels the discovery adds. Open WebUI's own job and instance labels (service.name, and the
+# task's Swarm slot as service.instance.id) arrive as exported_job and exported_instance. A
+# down collector is prometheus-stack's TargetDown, not repeated here.
+#
+# Open WebUI ships no alert rules, so these are this chart's, written against the metrics Open
+# WebUI 0.13 pushes: http_server_requests_total and http_server_duration_milliseconds, labelled
+# http_method, http_route and http_status_code, and the webui_users_* gauges. Critical only
+# while users lose service now: Open WebUI not reporting (its tasks down, or its database
+# unreachable) and 5xx answers. Slow responses warn.
+#
+# Validate (from the repo root):
+#   docker run --rm --entrypoint promtool -v "$PWD/charts/open-webui:/chart:ro" \
+#     "prom/prometheus:$(sed -n 's/^appVersion: *"\(.*\)"$/\1/p' charts/prometheus-stack/Chart.yaml)" \
+#     test rules /chart/ci/open-webui-rules-test.yml
+groups:
+  - name: open-webui
+    rules:
+      # The collector answers but serves no users gauge. Every task reports the gauges on each
+      # push (every 10 seconds) by counting users in the database, skips them when that query
+      # fails, and the collector drops a series 5 minutes after its last update. So their
+      # absence means no task is pushing, or none can reach the database. Turning metrics off
+      # leaves the collector running (swarmcli deploys without --prune), and this fires until
+      # it is removed: docker service rm <release>_open-webui-metrics.
+      - alert: OpenWebUINotReporting
+        expr: |
+          max by (stack, job) (up{job=~".+_open-webui-metrics"}) == 1
+            unless on (stack, job) max by (stack, job) (webui_users_total{job=~".+_open-webui-metrics"})
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Open WebUI {{ $labels.stack }} has stopped reporting metrics'
+          description: '{{ $labels.job }} is up but has received no user counts from Open WebUI for 15 minutes: its tasks are down or restarting, they cannot reach the database, or their OTLP export failed (docker service logs {{ $labels.stack }}_open-webui).'
+      # 5xx answers on Open WebUI's own routes. The healthcheck probes /health on every task
+      # every 30 seconds and is left out, so an idle instance has no ratio at all (0/0 is not
+      # > 0.05). An unhandled exception is counted as 500. The floor of 30 requests per 5
+      # minutes keeps a single failed request on a quiet instance from paging anyone.
+      - alert: OpenWebUIServerErrors
+        expr: |
+          (
+            sum by (stack, job) (rate(http_server_requests_total{job=~".+_open-webui-metrics",http_status_code=~"5..",http_route!~"/health.*|/ready"}[5m]))
+              / sum by (stack, job) (rate(http_server_requests_total{job=~".+_open-webui-metrics",http_route!~"/health.*|/ready"}[5m]))
+          ) > 0.05
+            and on (stack, job)
+          sum by (stack, job) (rate(http_server_requests_total{job=~".+_open-webui-metrics",http_route!~"/health.*|/ready"}[5m])) > 0.1
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Open WebUI {{ $labels.stack }} is failing requests'
+          description: '{{ $value | humanizePercentage }} of the requests Open WebUI {{ $labels.stack }} answered in the last 5 minutes, health checks left out, were 5xx.'
+      # The 95th percentile time to response headers. A streamed chat reply counts only until
+      # its headers go out, so this is Open WebUI's own latency, not the model's. The histogram's
+      # top bucket is 10 seconds, so the quantile never reads above that.
+      - alert: OpenWebUISlowResponses
+        expr: |
+          histogram_quantile(0.95,
+            sum by (stack, job, le) (rate(http_server_duration_milliseconds_bucket{job=~".+_open-webui-metrics",http_route!~"/health.*|/ready"}[5m]))
+          ) > 3000
+            and on (stack, job)
+          sum by (stack, job) (rate(http_server_duration_milliseconds_count{job=~".+_open-webui-metrics",http_route!~"/health.*|/ready"}[5m])) > 0.1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Open WebUI {{ $labels.stack }} is answering slowly'
+          description: 'Open WebUI {{ $labels.stack }} took {{ $value | printf "%.0f" }} ms or more to answer 5% of its requests over the last 5 minutes, health checks left out.'

@@ -1,0 +1,7 @@
+# Routed through a real Traefik edge (scripts/e2e-edge/traefik-edge.sh). tls:false so the
+# http router forwards instead of redirecting to an HTTPS router CI has no certificate for.
+ingress:
+  host: open-webui.e2e.test
+  tls: false
+persistence:
+  enabled: false

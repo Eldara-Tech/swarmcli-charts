@@ -1,0 +1,5 @@
+# No port and no labels: on traefik-public for an operator's own proxy.
+exposure:
+  mode: none
+persistence:
+  enabled: false

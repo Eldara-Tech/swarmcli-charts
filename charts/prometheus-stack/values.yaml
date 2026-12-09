@@ -113,7 +113,7 @@ alertmanager:
   enabled: true
   image:
     repository: prom/alertmanager
-    tag: "v0.34.2"
+    tag: "v0.35.1"
   # Your Alertmanager configuration file; the default routes every alert to a
   # receiver that sends nothing. --set-file alertmanager.config=./alertmanager.yml
   # Reference credentials with the receivers' *_file / url_file fields, pointing at
@@ -199,7 +199,7 @@ nodeExporter:
   enabled: true
   image:
     repository: prom/node-exporter
-    tag: "v1.12.1"
+    tag: "v1.13.1"
   # Extra node-exporter flags, appended verbatim.
   extraArgs: []
   resources:
@@ -237,6 +237,6 @@ discovery:
   enabled: true
   image:
     repository: wollomatic/socket-proxy
-    tag: "1.13.2"
+    tag: "1.14.0"
   # Host path of the Docker socket, mounted read-only by the socket-proxy and by cAdvisor.
   dockerSocket: /var/run/docker.sock

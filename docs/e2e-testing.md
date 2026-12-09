@@ -233,7 +233,8 @@ Charts shipping these hooks today — `scripts/lint.sh` requires every chart wit
 
 - **openclaw** — the reference above.
 - **redis**, **mariadb**, **postgres** — dummy auth secret(s) + the persistence node-label
-  pin + the bind-mount host dir.
+  pin + the bind-mount host dir. redis's `sentinel*` fixtures get node labels
+  `redis-data-1` to `-5` on the one node, so every pinned peer and Sentinel schedules there.
 - **elasticsearch** — the elastic/kibana_system passwords and the Kibana encryption key, a CA and
   node certificate generated with openssl (kept in `$E2E_ES_TLS_DIR` so `ci/e2e-check.sh` can
   verify the REST API against the same CA), all three node-label pins on the one node, the
@@ -314,6 +315,17 @@ Charts shipping these hooks today — `scripts/lint.sh` requires every chart wit
   refuses to start on an empty set but this run is about the chart, not about converging a swarm.
 - **ollama** — the `ollama-data` node-label pin + `traefik-public` + the bind-mount host dir.
   No secret: Ollama has no auth.
+- **open-webui** — the nine dummy secrets + the `open-webui-data` node label + `traefik-public`
+  for every fixture. Per fixture: PostgreSQL (`owui-e2e-postgres`, a password full of `@ / : #`)
+  for `postgres`; a stub OpenID provider (`owui-e2e-idp`) over https, with its private CA as the
+  `open_webui_ca_bundle` config, for `oidc`; a mock Ollama (`owui-e2e-mock-ollama`,
+  `ci/mock-ollama.js`) on `owui-e2e-backend` and a mock SearXNG (`owui-e2e-mock-searxng`,
+  `ci/mock-searxng.js`) on `owui-e2e-search` and the `extraNetworks` overlays
+  (`owui-e2e-extra-a`/`-b`) for `backend`; the traefik edge for `edge`; and for
+  `scaled` and `upgrade` a pgvector PostgreSQL (`owui-e2e-pgvector`, a plain owner role with the
+  extension created by the superuser, as the README says) plus SeaweedFS (`owui-e2e-s3`) with
+  the bucket created. `default`'s check backs up to the `owui-e2e-backup` volume, and `upgrade`'s
+  runs `swarmcli charts upgrade` itself. `owui-e2e-*` names keep it clear of the other hooks.
 - **loki** — the `loki-data` node label + the `monitoring` overlay for every fixture; per
   fixture, the bind-mount host dir, a real Traefik edge (`edge`), and — for `external-config` /
   `external-secret` — a Swarm config/secret holding the chart's own shipped Loki configuration,
@@ -345,6 +357,10 @@ Charts shipping these hooks today — `scripts/lint.sh` requires every chart wit
   Traefik balanced over all four peers, from its access log. `distributed-lifecycle` runs as
   a job of its own: an upgrade rolling every peer one at a time while a client keeps writing,
   then every peer stopped together and started again.
+- **searxng** — the secret key + `traefik-public` for every fixture; for `limiter`,
+  `searxng-net` created up front with the subnet `ci/limiter-values.yaml` passes (swarmcli
+  would otherwise create it on install with any subnet), and for `edge` a real Traefik edge.
+  `ci/e2e-teardown.sh` removes `searxng-net` after every case for the same reason.
 - **seaweedfs** — the two S3 credential secrets (the secret key carries a `/` and a `+`), the
   admin UI's password secret + the `seaweedfs-data` node label + the `seaweedfs-net` client
   overlay for every fixture; per fixture, the bind-mount host dir and its node label, and a real
@@ -427,7 +443,16 @@ Charts shipping these hooks today — `scripts/lint.sh` requires every chart wit
   overlay (the exporter's project count proves its role can read core's tables) and runs
   promtool on `monitoring/`; `oidc` follows a login to the stub provider's
   authorization endpoint and checks that `CONFIG_OVERWRITE_JSON` applied the settings and made
-  them read-only.
+  them read-only. For `ha` (its own CI job, `harbor ha`) the hook also stands up a SeaweedFS
+  S3 store, `harbor-e2e-s3`, on `harbor-e2e-s3-net` with the bucket created, and installs the
+  in-repo **redis** chart in sentinel mode as release `harbor-e2e-redis` on `redis-net`,
+  whose `redis_password` secret Harbor reads too. The check does what `published` does, then
+  asserts two running tasks per replicated service, keys on the Redis master in databases 0,
+  1, 2 and 5 (only a client that found the master through the Sentinels writes there),
+  pushes and pulls with none failing while core's tasks are replaced, through a killed core
+  and registry task, and after the Redis master is stopped (a new push lands on the promoted
+  master, a scan succeeds). One node cannot be drained without stopping everything, so
+  killing tasks stands in for a node drain, which stays unproven in CI.
 
 `whoami` and `swarm-cronjob` converge solo and ship no hooks.
 

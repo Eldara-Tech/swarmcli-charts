@@ -25,7 +25,7 @@ installed="$("$BIN" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | 
 [ -n "$installed" ] || { echo "floors-runnable-on: could not read '$BIN' version" >&2; exit 1; }
 
 # First X.Y.Z in a constraint (">= 1.11.0" -> "1.11.0"); same rule as floor-check.
-floor_of() { printf '%s' "$1" | sed -nE 's/.*?([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | sed -n 1p; }
+floor_of() { printf '%s' "$1" | sed -nE 's/[^0-9]*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | sed -n 1p; }
 
 for dir in "$ROOT"/charts/*/; do
   chart="$(basename "$dir")"

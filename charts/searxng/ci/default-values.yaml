@@ -1,0 +1,2 @@
+# Default render case: internal only, on searxng-net, no limiter. ci/e2e-check.sh searches it
+# from a client on that overlay and checks it runs as uid 977 with its key out of docker inspect.

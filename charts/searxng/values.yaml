@@ -1,0 +1,147 @@
+# searxng chart default values.
+#
+# SearXNG is a privacy-respecting metasearch engine: it asks many search engines and merges their
+# answers. This chart runs it as a backend for Open WebUI's web search and other in-swarm
+# clients: internal by default, with its JSON output on, which is what those clients call.
+#
+# Stateless: no volume, so `replicas` is free. Its secret key is an EXTERNAL Swarm secret the
+# operator pre-creates.
+
+image:
+  repository: searxng/searxng
+  tag: ""  # defaults to appVersion from Chart.yaml
+
+replicas: 1
+
+# server.secret_key, which signs SearXNG's preference cookies and image-proxy URLs. EXTERNAL
+# Swarm secret, mandatory; the launch wrapper exports it as SEARXNG_SECRET. Pre-create:
+#   openssl rand -hex 32 | docker secret create searxng_secret_key -
+secretKey:
+  secretName: searxng_secret_key
+
+# The overlay clients reach SearXNG on, as http://<release>_searxng:<service.port>. swarmcli
+# creates it if missing (requirements.yaml, autoCreate: true). Attach clients to it, e.g. the
+# open-webui chart's webSearch.network. Everything on it can search, unauthenticated.
+network:
+  name: searxng-net
+
+# How SearXNG is reachable besides `network`:
+#   internal  - nowhere else (default). A public instance draws bot traffic, which gets the
+#               upstream engines to rate-limit or CAPTCHA it; see `limiter`.
+#   traefik   - Traefik deploy labels on exposure.network. TLS at the edge.
+#   published - publish publish.port on the Swarm directly (plain HTTP).
+exposure:
+  mode: internal
+  network: traefik-public   # external overlay the edge proxy lives on (traefik mode)
+
+# Public address (traefik mode): host drives the Traefik Host() rule.
+ingress:
+  host: searxng.example.com
+  tls: true
+
+# traefik-mode routing. The defaults match the traefik chart in this repository.
+traefik:
+  certResolver: le
+  entrypoints:
+    http: http
+    https: https
+  # Base name for this chart's Traefik router/service objects. Empty => the release name.
+  routerName: ""
+  # Swarm-provider constraint label; the traefik chart only discovers services carrying it.
+  constraintLabel: traefik-public
+  # Middleware redirecting the HTTP router to HTTPS (when ingress.tls).
+  redirectMiddleware: https-redirect
+
+# published-mode direct port publish. mode: ingress (routing mesh) or host.
+publish:
+  port: 8888
+  mode: ingress
+
+# Port SearXNG listens on inside the container (GRANIAN_PORT). Drives the Traefik loadbalancer
+# port, the published target and the healthcheck together.
+service:
+  port: 8080
+
+# SEARXNG_BASE_URL, the public URL SearXNG puts in absolute links (OpenSearch, the image
+# proxy). "" => unset: SearXNG builds links from each request's host, which is right unless a
+# proxy rewrites it.
+baseUrl: ""
+
+# SEARXNG_CONTACT_URL (general.contact_url), e.g. mailto:ops@example.com. Wikipedia, Wikidata
+# and OpenStreetMap refuse to load without one: their API policies ask clients for a contact.
+contactUrl: ""
+
+# The limiter: SearXNG's bot protection, for an instance people outside the swarm reach. It
+# needs Valkey (valkey.mode) and the render refuses it without. It judges /search requests by
+# their browser headers, so clients that call SearXNG from a server, such as Open WebUI, are
+# refused unless their addresses are on passIps.
+limiter:
+  enabled: false
+  # botdetection.ip_lists.pass_ip: addresses or CIDRs never limited, e.g. the subnet of
+  # `network` (docker network inspect searxng-net -f '{{(index .IPAM.Config 0).Subnet}}').
+  passIps: []
+  # botdetection.trusted_proxies: proxies whose X-Forwarded-For SearXNG believes, e.g. the
+  # subnet of exposure.network for Traefik. Without them every visitor counts as the proxy.
+  trustedProxies: []
+
+# Valkey, for the limiter's counters:
+#   none     - no Valkey (default; the limiter needs one)
+#   embedded - this chart runs its own EPHEMERAL Valkey on the stack's internal overlay,
+#              reachable only by this stack, without a password. A restart forgets the counters.
+#   external - an operator-provided Valkey or Redis (e.g. the redis chart) on valkey.network.
+valkey:
+  mode: none
+  # external only
+  host: redis_redis
+  port: 6379
+  db: 0
+  network: redis-net
+  auth:
+    enabled: true
+    # EXTERNAL Swarm secret with the password (external mode with auth.enabled).
+    secretName: searxng_valkey_password
+  # embedded only. Kept fresh by Renovate.
+  image:
+    repository: valkey/valkey
+    tag: "9.2.1-alpine"
+
+# settings.yml, merged over the chart's own: use_default_settings (upstream's defaults for
+# everything not named here, minus the ahmia and torch engines, which need Tor) and
+# search.formats [html, json]. Lists replace, maps merge. Open WebUI needs json in
+# search.formats. E.g.:
+#   settings:
+#     search:
+#       safe_search: 1
+#     ui:
+#       default_theme: simple
+settings: {}
+
+# Extra environment variables, merged LAST so they override what the chart sets in the service's
+# environment (https://docs.searxng.org/admin/settings/). The launch wrapper's exports win over
+# these: SEARXNG_SECRET, and SEARXNG_VALKEY_URL for an external Valkey with a password.
+extraEnv: {}
+
+# Extra scheduling constraints.
+placement:
+  constraints: []
+
+# Swarm deploy resources per task (each rendered only when set).
+resources:
+  limits:
+    memory: ""
+  reservations:
+    memory: ""
+
+# GET /healthz.
+healthcheck:
+  enabled: true
+  interval: 30s
+  timeout: 5s
+  retries: 3
+  startPeriod: 30s
+  # Swarm's rollout monitor window. Must outlast the worst-case first failure
+  # (startPeriod + retries x interval = 120s here), or a broken deploy reports success.
+  monitor: 2m
+
+# Extra deploy labels (key: value), merged after the Traefik router labels.
+labels: {}

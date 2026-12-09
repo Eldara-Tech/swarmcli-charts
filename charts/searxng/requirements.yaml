@@ -1,0 +1,31 @@
+# External resources this chart needs. Authoritative: every external network/secret the
+# rendered stack references must be listed here (swarmcli pre-flights it; CI enforces it via
+# scripts/requirements-check.sh). swarmcli renders this file with the release's values, so the
+# templated names track any override.
+#
+# Plain YAML with substitution only. Every entry is declared unconditionally: one a given
+# configuration does not use is never referenced by the manifest, and an unreferenced
+# declaration is inert. The stack's own internal overlay is not external, so it is not here.
+# The settings and limiter configs come from files the chart ships, so they are not here either.
+networks:
+  - name: "{{ .Values.network.name }}"
+    driver: overlay
+    attachable: true
+    autoCreate: true
+    description: "Overlay clients such as Open WebUI reach SearXNG on (http://<release>_searxng:8080)"
+  - name: "{{ .Values.exposure.network }}"
+    driver: overlay
+    attachable: true
+    autoCreate: false
+    description: "exposure.mode=traefik only - ingress overlay provided by the edge proxy stack/operator"
+  - name: "{{ .Values.valkey.network }}"
+    driver: overlay
+    attachable: true
+    autoCreate: false
+    description: "valkey.mode=external only - overlay the Valkey or Redis service is reachable on"
+secrets:
+  - name: "{{ .Values.secretKey.secretName }}"
+    description: "server.secret_key, exported as SEARXNG_SECRET. Pre-create: openssl rand -hex 32 | docker secret create searxng_secret_key -"
+  - name: "{{ .Values.valkey.auth.secretName }}"
+    description: "valkey.mode=external with valkey.auth.enabled only - Valkey/Redis password"
+configs: []

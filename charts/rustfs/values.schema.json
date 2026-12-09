@@ -75,7 +75,8 @@
             "groupsClaim": { "type": "string" },
             "rolesClaim": { "type": "string" },
             "emailClaim": { "type": "string" },
-            "usernameClaim": { "type": "string" }
+            "usernameClaim": { "type": "string" },
+            "selfHeal": { "type": "boolean" }
           }
         }
       }
@@ -185,7 +186,8 @@
               }
             }
           }
-        }
+        },
+        "logAllConnections": { "type": "boolean" }
       }
     },
     "nofile": { "type": "integer", "minimum": 0 },
