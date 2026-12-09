@@ -89,6 +89,7 @@ for CHART in $(echo "$TAGS" | cut -d/ -f1 | sort -u); do
   done
 done
 
-jq -n --arg generated "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson entries "$ENTRIES" \
-  '{apiVersion: "v1", generated: $generated, entries: $entries}' \
+# $ENTRIES goes in on stdin: as an argument it hit Linux's 128 KiB per-argument limit.
+jq --arg generated "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{apiVersion: "v1", generated: $generated, entries: .}' <<<"$ENTRIES" \
   | yq -p=json -o=yaml
