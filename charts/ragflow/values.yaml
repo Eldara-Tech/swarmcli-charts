@@ -199,7 +199,8 @@ elasticsearch:
 #               system CAs; keep it on unless the endpoint's certificate cannot be verified.
 #   bucket      external only. "" => a bucket per dataset, which the access key must be allowed
 #               to create. A name => every dataset in that ONE bucket, which must already exist.
-#   prefixPath  external only, with bucket: key prefix inside the bucket.
+#   prefixPath  external only: key prefix inside the bucket(s), e.g. to share one bucket with
+#               other applications.
 #   accessKeySecretName / secretKeySecretName  EXTERNAL secrets with the S3 key pair. Embedded:
 #               RustFS's root keys (one word each, never the public default `rustfsadmin`).
 #               Pre-create:

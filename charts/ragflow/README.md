@@ -190,8 +190,8 @@ RAGFlow talks to object storage over the S3 API.
 - **External** — `storage.endpoint` is `host:port`, no scheme; `storage.secure` selects https,
   and `storage.verify` checks its certificate against the system CAs. `storage.bucket` empty
   gives each dataset a bucket of its own, which the access key must be allowed to create; a name
-  puts every dataset in that one bucket, under `storage.prefixPath`, and the bucket must already
-  exist. For the [rustfs](../rustfs) chart: `storage.endpoint=<release>-rustfs:9000` on
+  puts every dataset in that one bucket, which must already exist. `storage.prefixPath` prefixes
+  every key either way. For the [rustfs](../rustfs) chart: `storage.endpoint=<release>-rustfs:9000` on
   `rustfs-net`, and the two secret names set to its `s3.accessKeySecret` /
   `s3.secretKeySecret`. For AWS S3:
   `storage.endpoint=s3.<region>.amazonaws.com:443`, `storage.secure=true` and
@@ -306,7 +306,7 @@ this repository (`mode: external`), each of which has its own exporter.
 | `storage.mode` | `embedded` | `embedded` \| `external` |
 | `storage.endpoint` | `rustfs-rustfs:9000` | External S3 endpoint, `host:port` |
 | `storage.secure` / `.verify` | `false` / `true` | https to the endpoint; verify its certificate |
-| `storage.bucket` / `.prefixPath` | `""` / `""` | One pre-created bucket and a key prefix; empty = a bucket per dataset |
+| `storage.bucket` / `.prefixPath` | `""` / `""` | One pre-created bucket (empty = a bucket per dataset); a key prefix |
 | `storage.accessKeySecretName` / `.secretKeySecretName` | `ragflow_s3_access_key` / `ragflow_s3_secret_key` | S3 key pair |
 | `storage.network` | `rustfs-net` | External endpoint's overlay; `""` for none |
 | `storage.embedded.*` | see `values.yaml` | RustFS image, `volumeName`, `volumePath` |
