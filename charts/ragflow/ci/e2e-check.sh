@@ -105,8 +105,9 @@ user="$(api -i -H 'Content-Type: application/json' \
 [ -n "$user" ] || { bad "$USER_EMAIL could not sign in"; exit 1; }
 note "user: $USER_EMAIL created by the admin API and signed in"
 
+# A dataset must name its parsing mode: built-in (1) with the general parser ("naive").
 ds="$(api -H "Authorization: $user" -H 'Content-Type: application/json' \
-  -d "{\"name\": \"e2e-$(date +%s)\"}" "$BASE/api/v1/datasets")"
+  -d "{\"name\": \"e2e-$(date +%s)\", \"parse_type\": 1, \"parser_id\": \"naive\"}" "$BASE/api/v1/datasets")"
 ds_id="$(jq -r '.data.id // empty' <<<"$ds")"
 [ -n "$ds_id" ] || { bad "creating a dataset failed: $ds"; exit 1; }
 
