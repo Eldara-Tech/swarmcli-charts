@@ -138,6 +138,7 @@ if [ "$case" = "ha" ]; then
   [ "$blobs" -gt 0 ] || bad "the registry cached no blob descriptor on the master"
 
   # Core's tasks replaced one at a time, while pushes and pulls keep going: none may fail.
+  echo "  nginx: $(docker exec "$(cid_of "${release}_nginx")" nginx -v 2>&1)"
   for round in 1 2 3 4 5; do echo "  round $round"; rm -f "$cfg/loop.stop"
   log="$cfg/loop"; : >"$log"
   t0="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -165,6 +166,7 @@ if [ "$case" = "ha" ]; then
     logs_of "${release}_nginx" "$t0" | grep -E '" 5[0-9][0-9] |\[error\]' | tail -n 40 | sed 's/^/    nginx: /' || true
     logs_of "${release}_core" "$t0" | grep -E 'capture system signal|\[ERROR\]' | tail -n 40 | sed 's/^/    core: /' || true
   fi
+  echo "  resets: $(logs_of "${release}_nginx" "$t0" | grep -cE 'prematurely closed|Connection reset by peer' || true) nginx upstream resets in round $round"
   done
 
   # One core and one registry task killed at once: the others serve. A client retries a
