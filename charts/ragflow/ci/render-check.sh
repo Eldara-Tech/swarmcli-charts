@@ -116,6 +116,14 @@ if [ "$es" = embedded ]; then
   [ "$(yq -r '.services.elasticsearch.secrets[0] | "\(.uid)/\(.mode)"' "$out")" = 1000/256 ] \
     || note "the embedded Elasticsearch's password secret is not mounted 0400 for uid 1000"
 fi
+# The MySQL image splices the password into its first-start SQL unescaped, so the wrapper must
+# refuse a quote or backslash and then hand over to the image's own entrypoint.
+if [ "$db" = embedded ]; then
+  mysql_cmd="$(yq -r '.services.mysql.command[0]' "$out")"
+  grep -qF 'refusing to start' <<<"$mysql_cmd" || note "the embedded MySQL's wrapper refuses no password"
+  grep -qF 'exec docker-entrypoint.sh mysqld --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --max-connections=1000' <<<"$mysql_cmd" \
+    || note "the embedded MySQL's wrapper does not exec the image entrypoint with utf8mb4 and 1000 connections"
+fi
 expect_env DB_TYPE mysql
 expect_env DOC_ENGINE elasticsearch
 

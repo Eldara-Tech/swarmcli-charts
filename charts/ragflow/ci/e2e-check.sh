@@ -52,7 +52,8 @@ bad() { echo "  FAIL: $*"; fail=1; }
 api() { docker run --rm --network host "$CURL_IMAGE" -sS --max-time 60 "$@"; }
 api_in() { docker run --rm -i --network host "$CURL_IMAGE" -sS --max-time 60 "$@"; }
 # The token RAGFlow returns in the Authorization response header of a login.
-token() { tr -d '\r' | awk 'tolower($1) == "authorization:" { print $2; exit }'; }
+# awk reads to the end: one that exits at the match breaks the pipe under pipefail.
+token() { tr -d '\r' | awk 'tolower($1) == "authorization:" && t == "" { t = $2 } END { print t }'; }
 cid_of() { docker ps -q -f "label=com.docker.swarm.service.name=$1" | sed -n 1p; }
 
 pong=""

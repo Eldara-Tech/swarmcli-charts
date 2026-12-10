@@ -252,13 +252,19 @@ services:
          account's secret and exists only as root@localhost, for `docker exec`. RAGFlow pools
          up to 900 connections, above MySQL's default limit of 151. mysqladmin ping exits 0 on
          "Access denied" too, so it needs no credentials, and TCP stays closed while the image's
-         first-start initialisation runs on the socket only. */}}
+         first-start initialisation runs on the socket only. The image splices the password into
+         its first-start SQL unescaped (IDENTIFIED BY '...'), so a quote breaks the
+         initialisation and a backslash yields another password: the wrapper refuses both. */}}
   mysql:
     image: {{ .Values.database.embedded.image.repository }}:{{ .Values.database.embedded.image.tag }}
+    entrypoint:
+      - /bin/bash
+      - -c
     command:
-      - --character-set-server=utf8mb4
-      - --collation-server=utf8mb4_unicode_ci
-      - --max-connections=1000
+      - >-
+        f=/run/secrets/{{ .Values.database.passwordSecretName }};
+        case "$$(cat "$$f" 2>/dev/null)" in ''|*"'"*|*'\'*) echo "$$f is missing or empty, or the password holds a quote or backslash, which MySQL's first-start SQL does not escape - refusing to start" >&2; exit 1;; esac;
+        exec docker-entrypoint.sh mysqld --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --max-connections=1000
     environment:
       MYSQL_DATABASE: {{ .Values.database.name | quote }}
       MYSQL_USER: {{ .Values.database.username | quote }}

@@ -4,8 +4,9 @@
 # install`, once per fixture:
 #   $1 = release name   $2 = chart directory   $3 = fixture case name
 # It provisions the external prerequisites swarmcli validates but never creates:
-#   * every secret the chart mounts, with dummy values. The database password holds ' " and $,
-#     which would break a value spliced into RAGFlow's YAML template or a shell line;
+#   * every secret the chart mounts, with dummy values. The database password holds " and $,
+#     which would break a value spliced into RAGFlow's YAML template or a shell line (not ',
+#     which the embedded MySQL refuses: its image splices the password into SQL unescaped);
 #   * the persistence node label, and traefik-public (default/none fixtures);
 #   * external: the five backends ci/external-values.yaml points at, each on a NON-default port
 #     and an overlay of its own (ragflow-e2e-net-*), so every address reaches RAGFlow through
@@ -23,7 +24,7 @@ set -euo pipefail
 
 case="$3"
 ADMIN_PW='rf-e2e-Admin!pw'           # == ci/e2e-check.sh
-DBPW="rf'e2e\"db\$pw"                # == ci/e2e-check.sh
+DBPW='rf"e2e$db-pw'                  # == ci/e2e-check.sh
 ESPW='rf-e2e-es-pw'
 S3_KEY=ragflowe2e                    # == ci/e2e-check.sh
 S3_SECRET=ragflowe2esecret0123456789 # == ci/e2e-check.sh

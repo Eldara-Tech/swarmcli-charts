@@ -96,7 +96,7 @@
       "allowedVersions": "<8.5"
     },
     {
-      "description": "ragflow's embedded Elasticsearch stays on 8.x, the major its client library (go-elasticsearch v8) speaks; zammad and the elasticsearch chart track 9.x on their own.",
+      "description": "ragflow's embedded Elasticsearch stays on 8.x, the major upstream ships and tests RAGFlow with (its client is go-elasticsearch v8); a move to 9 is a deliberate change with its e2e, not a bump. zammad and the elasticsearch chart track 9.x on their own.",
       "matchFileNames": ["charts/ragflow/**"],
       "matchDepNames": ["elasticsearch"],
       "allowedVersions": "<9"

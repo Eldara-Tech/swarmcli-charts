@@ -304,7 +304,7 @@ Charts shipping these hooks today — `scripts/lint.sh` requires every chart wit
   overlays + a throwaway metadata database (PostgreSQL, or MySQL for the `mysql` fixture) and a
   password-protected `redis:7`. The `embedded-redis` fixture deliberately gets **no** Redis from
   the hook, so only the chart's own can make its celery worker healthy.
-- **ragflow** — the eight dummy secrets (the database password holds `' " $`) + the
+- **ragflow** — the eight dummy secrets (the database password holds `"` and `$`) + the
   `ragflow-data` node label + `traefik-public` for every fixture. For `external`, five
   throwaway servers on non-default ports, each on an overlay of its own (`ragflow-e2e-net-*`):
   MariaDB on 3307, Elasticsearch 9 on 9201, RustFS on 9002 as `ragflow-e2e_s3` (a host name with

@@ -53,7 +53,9 @@ any key of that configuration, so an external service may listen on any port.
    bytes, base64-encoded on one line, or RAGFlow refuses to start. **Back it up**: with a lost key
    the stored credentials cannot be decrypted and every connector must be entered again.
 
-   RustFS takes the S3 keys as its root keys: one word each, never its public default
+   The embedded MySQL refuses a database password with a quote or backslash, which its image's
+   first-start SQL does not escape. RustFS takes the S3 keys as its root keys: one word each,
+   never its public default
    `rustfsadmin`. kvrocks' password may not hold whitespace, `#`, a quote or a backslash, which
    its config file would cut or unquote.
 

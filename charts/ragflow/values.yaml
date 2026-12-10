@@ -127,7 +127,9 @@ placement:
 #   username    an account with every privilege on that database (RAGFlow runs its own
 #               migrations). Embedded: MySQL creates it on first start.
 #   passwordSecretName  EXTERNAL secret with that account's password. Embedded: also the root
-#               password, and root may only sign in from inside the MySQL container. Pre-create:
+#               password, and root may only sign in from inside the MySQL container; it may not
+#               hold a quote or backslash, which MySQL's first-start SQL does not escape.
+#               Pre-create:
 #                 printf '%s' '<password>' | docker secret create ragflow_db_password -
 #   network     EXTERNAL overlay the server is reachable on (external only).
 #   embedded.*  the MySQL this chart runs: image, and its volume. volumePath bind-mounts an
@@ -174,8 +176,9 @@ elasticsearch:
   embedded:
     image:
       repository: elasticsearch
-      # 8.x, the major RAGFlow's client speaks; .github/renovate.json holds this chart's
-      # Elasticsearch below 9.
+      # 8.x, the major upstream ships and tests RAGFlow with (its client is go-elasticsearch
+      # v8); .github/renovate.json holds this chart's Elasticsearch below 9. The external e2e
+      # case runs RAGFlow against Elasticsearch 9.
       tag: "8.19.26"
     javaOpts: "-Xms2g -Xmx2g"
     volumeName: ragflow-elasticsearch
