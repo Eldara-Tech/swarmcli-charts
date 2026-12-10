@@ -103,6 +103,9 @@ fi
 if [ "$case" = "ha" ]; then
   rr=harbor-e2e-redis   # the redis chart's release, ci/e2e-setup.sh
   cid_of() { docker ps -q -f "label=com.docker.swarm.service.name=$1" | sed -n 1p; }
+  # Each of a service's containers' log since $2, exited ones too, each line led by the
+  # container's ID. Not `docker service logs`, which hung for an hour after core's update.
+  logs_of() { local c; for c in $(docker ps -aq -f "label=com.docker.swarm.service.name=$1"); do docker logs --timestamps --since "$2" "$c" 2>&1 | sed "s/^/$c /"; done; }
   running() { docker service ps "$1" --filter desired-state=running --format '{{.ID}} {{.CurrentState}}' | sed -n 's/ Running.*//p' | sort | tr '\n' ' '; }
   # shellcheck disable=SC2086  # splitting the space-separated task IDs is the point
   count() { set -- $1; echo $#; }
@@ -111,10 +114,10 @@ if [ "$case" = "ha" ]; then
   # data peers mount.
   rpw="$(docker exec "$(cid_of "${rr}_redis-1")" cat /run/secrets/redis_password)"
   rcli() { local h="$1"; shift; docker exec -e REDISCLI_AUTH="$rpw" "$(cid_of "${rr}_sentinel-1")" redis-cli -h "$h" -p 6379 "$@"; }
-  push_pull() {  # pull the image and push it under a new tag; $1 = the tag
-    DOCKER_CONFIG="$cfg" docker pull -q "$img" >/dev/null 2>&1 \
+  push_pull() {  # pull the image and push it under a new tag; $1 = the tag; docker's errors on stderr
+    DOCKER_CONFIG="$cfg" docker pull -q "$img" >/dev/null \
       && docker tag "$img" "${img%:*}:$1" \
-      && DOCKER_CONFIG="$cfg" docker push -q "${img%:*}:$1" >/dev/null 2>&1 \
+      && DOCKER_CONFIG="$cfg" docker push -q "${img%:*}:$1" >/dev/null \
       && docker rmi -f "$img" "${img%:*}:$1" >/dev/null 2>&1
   }
   # Layers only in $img, so every pull below fetches them through Harbor again.
@@ -136,7 +139,8 @@ if [ "$case" = "ha" ]; then
 
   # Core's tasks replaced one at a time, while pushes and pulls keep going: none may fail.
   log="$cfg/loop"; : >"$log"
-  ( i=0; while [ ! -e "$log.stop" ]; do i=$((i+1)); if push_pull "loop-$i"; then echo ok; else echo FAIL; fi >>"$log"; done ) &
+  t0="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  ( i=0; while [ ! -e "$log.stop" ]; do i=$((i+1)); if err="$(push_pull "loop-$i" 2>&1)"; then echo ok; else echo "FAIL $(date -u +%H:%M:%S) loop-$i: $(tr '\n' ' ' <<<"$err")"; fi >>"$log"; done ) &
   loop=$!
   old="$(running "${release}_core")"
   docker service update --detach --force "${release}_core" >/dev/null
@@ -148,11 +152,18 @@ if [ "$case" = "ha" ]; then
   done
   touch "$log.stop"; wait "$loop" || true
   new="$(running "${release}_core")"
-  oks="$(grep -c '^ok$' "$log" || true)"; fails="$(grep -c '^FAIL$' "$log" || true)"
+  oks="$(grep -c '^ok$' "$log" || true)"; fails="$(grep -c '^FAIL ' "$log" || true)"
   [ "$state" = "completed" ] || bad "core's forced update ended '$state'"
   for t in $old; do case " $new " in *" $t "*) bad "core task $t survived the forced update" ;; esac; done
   [ "$(count "$new")" = 2 ] || bad "core runs '$new' after the update, not 2 tasks"
-  if [ "$fails" = 0 ] && [ "$oks" -gt 0 ]; then echo "  update: $oks push/pulls during core's rolling update, none failed"; else bad "$fails of $((oks + fails)) push/pulls failed during core's rolling update"; fi
+  if [ "$fails" = 0 ] && [ "$oks" -gt 0 ]; then echo "  update: $oks push/pulls during core's rolling update, none failed"; else
+    bad "$fails of $((oks + fails)) push/pulls failed during core's rolling update"
+    # Docker's error, then what nginx and core logged meanwhile: nginx's 5xx answers and
+    # errors, the SIGTERM each old core task got, and core's own errors.
+    sed -n 's/^FAIL /    client: /p' "$log"
+    logs_of "${release}_nginx" "$t0" | grep -E '" 5[0-9][0-9] |\[error\]' | tail -n 40 | sed 's/^/    nginx: /' || true
+    logs_of "${release}_core" "$t0" | grep -E 'capture system signal|\[ERROR\]' | tail -n 40 | sed 's/^/    core: /' || true
+  fi
 
   # One core and one registry task killed at once: the others serve. A client retries a
   # request cut off mid-flight, so three tries.
