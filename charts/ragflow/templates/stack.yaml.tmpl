@@ -2,8 +2,13 @@
        on port 80) plus up to five backing services, each embedded here or external:
        MySQL (database), Elasticsearch (elasticsearch), RustFS (storage), kvrocks (kvrocks) and
        NATS (nats). Embedded backends sit on the stack's own `internal` overlay, which is not
-       attachable, so nothing outside this stack reaches them; each is pinned to the data node
-       while persistence is on.
+       attachable: no standalone container can join it, and another service only by naming it
+       outright, which takes manager access. Each is pinned to the data node while persistence is
+       on, and RAGFlow dials it by a release-scoped alias, <release>-<service> ('_' and '.' in
+       the release name become '-'), never the bare service name: `docker stack deploy` gives
+       every service its short name as an alias on every network it joins, so a bare `rustfs`
+       could resolve to another stack's RustFS on an overlay RAGFlow shares with it, such as
+       traefik-public.
 
        CONNECTION SETTINGS. RAGFlow loads conf/service_conf.yaml with viper, prefix RAGFLOW and
        AutomaticEnv, so RAGFLOW_<SECTION>_<KEY> overrides any key of it. The image's template
@@ -55,16 +60,17 @@
 {{- $proxied := or (eq $mode "traefik") (eq $mode "none") }}
 {{- $router := .Values.traefik.routerName | default .Release.Name }}
 
-{{- /* Resolved addresses. An embedded backend is always reachable in-stack by its service name,
-       so the external values are ignored in embedded mode. */ -}}
-{{- $dbHost := ternary "mysql" .Values.database.host $dbEmb }}
+{{- /* Resolved addresses. An embedded backend is always reachable at its alias on the internal
+       overlay, so the external values are ignored in embedded mode. */ -}}
+{{- $alias := .Release.Name | replace "_" "-" | replace "." "-" }}
+{{- $dbHost := ternary (printf "%s-mysql" $alias) .Values.database.host $dbEmb }}
 {{- $dbPort := ternary 3306 (.Values.database.port | int) $dbEmb }}
-{{- $esUrl := ternary "http://elasticsearch:9200" .Values.elasticsearch.url $esEmb }}
+{{- $esUrl := ternary (printf "http://%s-elasticsearch:9200" $alias) .Values.elasticsearch.url $esEmb }}
 {{- $esUser := ternary "elastic" .Values.elasticsearch.username $esEmb }}
-{{- $s3Endpoint := ternary "rustfs:9000" .Values.storage.endpoint $s3Emb }}
+{{- $s3Endpoint := ternary (printf "%s-rustfs:9000" $alias) .Values.storage.endpoint $s3Emb }}
 {{- $s3Secure := and (not $s3Emb) .Values.storage.secure }}
-{{- $kvAddr := ternary "kvrocks:6379" (printf "%s:%d" .Values.kvrocks.host (.Values.kvrocks.port | int)) $kvEmb }}
-{{- $natsHost := ternary "nats" .Values.nats.host $natsEmb }}
+{{- $kvAddr := ternary (printf "%s-kvrocks:6379" $alias) (printf "%s:%d" .Values.kvrocks.host (.Values.kvrocks.port | int)) $kvEmb }}
+{{- $natsHost := ternary (printf "%s-nats" $alias) .Values.nats.host $natsEmb }}
 {{- $natsPort := ternary 4222 (.Values.nats.port | int) $natsEmb }}
 
 {{- /* RAGFlow's networks: the internal overlay while anything is embedded, the edge overlay in
@@ -262,7 +268,9 @@ services:
     secrets:
       - {{ .Values.database.passwordSecretName }}
     networks:
-      - internal
+      internal:
+        aliases:
+          - {{ $alias }}-mysql
 {{- if .Values.persistence.enabled }}
     volumes:
       - {{ .Values.database.embedded.volumePath | default .Values.database.embedded.volumeName }}:/var/lib/mysql
@@ -306,9 +314,18 @@ services:
       ELASTIC_PASSWORD_FILE: /run/secrets/{{ .Values.elasticsearch.passwordSecretName }}
       ES_JAVA_OPTS: {{ .Values.elasticsearch.embedded.javaOpts | quote }}
     secrets:
-      - {{ .Values.elasticsearch.passwordSecretName }}
+      # The image's ELASTIC_PASSWORD_FILE refuses a file anyone but its owner can read ("must
+      # have file permissions 400 or 600"), and Swarm mounts a secret 0444 unless told
+      # otherwise. Elasticsearch runs as uid 1000.
+      - source: {{ .Values.elasticsearch.passwordSecretName }}
+        target: {{ .Values.elasticsearch.passwordSecretName }}
+        uid: "1000"
+        gid: "0"
+        mode: 0400
     networks:
-      - internal
+      internal:
+        aliases:
+          - {{ $alias }}-elasticsearch
 {{- if .Values.persistence.enabled }}
     volumes:
       - {{ .Values.elasticsearch.embedded.volumePath | default .Values.elasticsearch.embedded.volumeName }}:/usr/share/elasticsearch/data
@@ -381,7 +398,9 @@ services:
       - {{ .Values.storage.accessKeySecretName }}
       - {{ .Values.storage.secretKeySecretName }}
     networks:
-      - internal
+      internal:
+        aliases:
+          - {{ $alias }}-rustfs
 {{- if .Values.persistence.enabled }}
     volumes:
       - {{ .Values.storage.embedded.volumePath | default .Values.storage.embedded.volumeName }}:/data
@@ -417,7 +436,9 @@ services:
 
   {{- /* kvrocks (kvrocks.mode: embedded), as the image's own user (uid 999). It has no
          password-from-file setting and refuses requirepass as a flag, so the wrapper writes a
-         config with it to /tmp (mode 600), outside the data volume, and starts from that. */}}
+         config with it to /tmp (mode 600), outside the data volume, and starts from that. Its
+         config parser ends a value at `#` and unquotes one that starts with a quote, so the
+         wrapper refuses a password RAGFlow would then send differently. */}}
   kvrocks:
     image: {{ .Values.kvrocks.embedded.image.repository }}:{{ .Values.kvrocks.embedded.image.tag }}
     entrypoint:
@@ -428,14 +449,16 @@ services:
         set -eu;
         f=/run/secrets/{{ .Values.kvrocks.passwordSecretName }};
         p="$$(cat "$$f" 2>/dev/null || true)";
-        case "$$p" in ''|*[[:space:]]*) echo "$$f is missing or empty, or the password has whitespace inside it - refusing to start" >&2; exit 1;; esac;
+        case "$$p" in ''|*[[:space:]]*|*'#'*|*'"'*|*"'"*|*'\'*) echo "$$f is missing or empty, or the password holds whitespace, # or a quote or backslash, which the kvrocks config file would cut or unquote - refusing to start" >&2; exit 1;; esac;
         umask 077;
         printf 'bind 0.0.0.0\nport 6379\ndir /var/lib/kvrocks\nrequirepass %s\n' "$$p" > /tmp/kvrocks.conf;
         exec kvrocks -c /tmp/kvrocks.conf --pidfile /var/run/kvrocks/kvrocks.pid
     secrets:
       - {{ .Values.kvrocks.passwordSecretName }}
     networks:
-      - internal
+      internal:
+        aliases:
+          - {{ $alias }}-kvrocks
 {{- if .Values.persistence.enabled }}
     volumes:
       - {{ .Values.kvrocks.embedded.volumePath | default .Values.kvrocks.embedded.volumeName }}:/var/lib/kvrocks
@@ -472,7 +495,9 @@ services:
     image: {{ .Values.nats.embedded.image.repository }}:{{ .Values.nats.embedded.image.tag }}
     command: ["nats-server", "-js", "-sd", "/data", "-m", "8222"]
     networks:
-      - internal
+      internal:
+        aliases:
+          - {{ $alias }}-nats
 {{- if .Values.persistence.enabled }}
     volumes:
       - {{ .Values.nats.embedded.volumePath | default .Values.nats.embedded.volumeName }}:/data

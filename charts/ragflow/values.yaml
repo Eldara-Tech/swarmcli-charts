@@ -6,8 +6,8 @@
 # everything lives in five backing services, each `mode: embedded` (run by this stack, the
 # default) or `mode: external` (an operator-provided service on its own overlay):
 #
-#   database       MySQL, the metadata database. RAGFlow speaks only MySQL-protocol databases
-#                  here; PostgreSQL is not supported (DB_TYPE accepts mysql, oceanbase, vastbase).
+#   database       MySQL, the metadata database. RAGFlow's DB_TYPE accepts mysql, oceanbase and
+#                  vastbase; this chart runs it on MySQL or MariaDB. PostgreSQL is not supported.
 #   elasticsearch  the document engine (chunks, vectors, full-text).
 #   storage        S3-compatible object storage for uploaded files (embedded: RustFS).
 #   kvrocks        the Redis-protocol cache and lock store (kvrocks or Redis).
@@ -130,8 +130,9 @@ placement:
 #               password, and root may only sign in from inside the MySQL container. Pre-create:
 #                 printf '%s' '<password>' | docker secret create ragflow_db_password -
 #   network     EXTERNAL overlay the server is reachable on (external only).
-#   embedded.*  the MySQL this chart runs: image, and its volume (volumePath bind-mounts an
-#               absolute host path instead; host-mount annotation).
+#   embedded.*  the MySQL this chart runs: image, and its volume. volumePath bind-mounts an
+#               absolute host path instead (host-mount annotation); it must exist on the data
+#               node, and the image takes ownership of it.
 database:
   mode: embedded
   host: mariadb_mariadb
@@ -162,6 +163,8 @@ database:
 #   network     EXTERNAL overlay the cluster is reachable on (external only).
 #   embedded.javaOpts   the embedded node's heap (ES_JAVA_OPTS). Size its memory reservation
 #               above it (embedded.resources).
+#   embedded.volumePath  a host directory instead of the named volume: it must exist on the data
+#               node and be owned by uid 1000 (install -d -o 1000 -g 0 <dir>).
 elasticsearch:
   mode: embedded
   url: http://elasticsearch:9200
@@ -201,6 +204,8 @@ elasticsearch:
 #                 openssl rand -hex 32 | tr -d '\n' | docker secret create ragflow_s3_secret_key -
 #   network     EXTERNAL overlay the endpoint is reachable on (external only). "" for an
 #               endpoint reached without one, e.g. AWS S3.
+#   embedded.volumePath  a host directory instead of the named volume: it must exist on the data
+#               node and be owned by uid 10001, the user RustFS runs as (install -d -o 10001 <dir>).
 storage:
   mode: embedded
   endpoint: rustfs-rustfs:9000
@@ -227,7 +232,8 @@ storage:
 #   host/port   external only; the embedded kvrocks is always `kvrocks:6379`.
 #   db          the database number RAGFlow selects.
 #   passwordSecretName  EXTERNAL secret with the password (required: RAGFlow always
-#               authenticates). Embedded: the password kvrocks is started with. No whitespace.
+#               authenticates). Embedded: the password kvrocks is started with, which may not
+#               hold whitespace, `#`, a quote or a backslash (its config file would cut it).
 #               Pre-create:
 #                 openssl rand -hex 32 | tr -d '\n' | docker secret create ragflow_redis_password -
 #   network     EXTERNAL overlay the server is reachable on (external only).
@@ -243,7 +249,8 @@ kvrocks:
       repository: apache/kvrocks
       tag: "2.16.0"
     volumeName: ragflow-kvrocks
-    # A host directory here must be writable by uid 999, the user kvrocks runs as.
+    # A host directory here must exist on the data node and be owned by uid 999, the user
+    # kvrocks runs as (install -d -o 999 <dir>).
     volumePath: ""
 
 # The message queue the ingestion workers consume, on NATS JetStream.
@@ -253,6 +260,8 @@ kvrocks:
 #               WITHOUT credentials: it has no setting for them, so an external server must let
 #               an anonymous client use JetStream.
 #   network     EXTERNAL overlay the server is reachable on (external only).
+#   embedded.volumePath  a host directory instead of the named volume, which must exist on the
+#               data node (NATS runs as root).
 nats:
   mode: embedded
   host: ""
@@ -272,8 +281,10 @@ nats:
 extraNetworks: []
 
 # Extra environment variables, merged LAST so they override what the chart sets in RAGFlow's
-# environment: RAGFlow's many tuning knobs (MAX_CONTENT_LENGTH, DOC_BULK_SIZE, LOG_LEVELS,
-# DISABLE_PASSWORD_LOGIN, ...). The launch wrapper's exports win over these.
+# environment: RAGFlow's tuning knobs (MAX_DOCUMENT_UPLOAD_SIZE, MAX_CONTENT_LENGTH,
+# DISABLE_PASSWORD_LOGIN, RAGFLOW_INGESTOR_CONCURRENT_WORKERS, ...) and any RAGFLOW_<SECTION>_<KEY>
+# of its service_conf.yaml, e.g. RAGFLOW_LOG_LEVEL (debug|info|warn|error; default warn). The
+# launch wrapper's exports win over these.
 extraEnv: {}
 
 # Swarm deploy resources for RAGFlow (each rendered only when set). It runs document parsing
@@ -285,8 +296,9 @@ resources:
     memory: ""
 
 # RAGFlow's healthcheck: GET /api/v1/system/ping through the image's nginx, which answers once
-# the API server listens. Generous startPeriod: on a first start RAGFlow waits for every backend
-# (up to 5 minutes each) and runs its database migrations before it listens.
+# the API server listens. Generous startPeriod: RAGFlow connects to each backend once at start and
+# exits while one is not up yet (Swarm restarts it), then runs its database migrations before it
+# listens, so a first start takes minutes.
 healthcheck:
   enabled: true
   interval: 30s

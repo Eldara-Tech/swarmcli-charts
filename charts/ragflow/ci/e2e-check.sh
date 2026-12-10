@@ -29,6 +29,11 @@ S3_SECRET=ragflowe2esecret0123456789
 REDIS_PW=rfe2eredispw
 USER_EMAIL=e2e@example.com
 USER_PW='rf-e2e-User!pw'
+# RAGFlow's clients send a password as RSA(base64(password)), and the server stores the superuser
+# as a hash over base64(password). A value that does not decrypt is taken as it is, so sending
+# base64(password) matches without the server's RSA key, for the superuser and for a user
+# created the same way.
+b64() { printf '%s' "$1" | base64 | tr -d '\n'; }
 # == ci/embedded-values.yaml / ci/external-values.yaml publish.port
 BASE=http://127.0.0.1:18412
 CURL_IMAGE=curlimages/curl:8.23.0
@@ -79,14 +84,14 @@ else
 fi
 
 admin="$(api -i -H 'Content-Type: application/json' \
-  -d "$(jq -nc --arg e admin@ragflow.io --arg p "$ADMIN_PW" '{email: $e, password: $p}')" \
+  -d "$(jq -nc --arg e admin@ragflow.io --arg p "$(b64 "$ADMIN_PW")" '{email: $e, password: $p}')" \
   "$BASE/api/v1/admin/login" | token)"
 [ -n "$admin" ] || { bad "the superuser could not sign in with the ragflow_admin_password secret"; exit 1; }
 note "admin: signed in with the secret's password"
 
 # A rerun of the case on a kept volume finds the user already there.
 created="$(api -H "Authorization: $admin" -H 'Content-Type: application/json' \
-  -d "$(jq -nc --arg u "$USER_EMAIL" --arg p "$USER_PW" '{username: $u, password: $p, role: "user"}')" \
+  -d "$(jq -nc --arg u "$USER_EMAIL" --arg p "$(b64 "$USER_PW")" '{username: $u, password: $p, role: "user"}')" \
   "$BASE/api/v1/admin/users")"
 case "$(jq -r '.code' <<<"$created")/$(jq -r '.message' <<<"$created")" in
   0/*|*already\ exists*) ;;
@@ -94,7 +99,7 @@ case "$(jq -r '.code' <<<"$created")/$(jq -r '.message' <<<"$created")" in
 esac
 
 user="$(api -i -H 'Content-Type: application/json' \
-  -d "$(jq -nc --arg e "$USER_EMAIL" --arg p "$USER_PW" '{email: $e, password: $p}')" \
+  -d "$(jq -nc --arg e "$USER_EMAIL" --arg p "$(b64 "$USER_PW")" '{email: $e, password: $p}')" \
   "$BASE/api/v1/auth/login" | token)"
 [ -n "$user" ] || { bad "$USER_EMAIL could not sign in"; exit 1; }
 note "user: $USER_EMAIL created by the admin API and signed in"

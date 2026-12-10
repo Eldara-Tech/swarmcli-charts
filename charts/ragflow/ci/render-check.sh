@@ -9,8 +9,8 @@
 #   1. no credential lands in an `environment:` map, and RAGFlow's launch wrapper exports every
 #      one from /run/secrets before it execs the image entrypoint;
 #   2. each backend's mode renders what it promises: embedded runs the service on the internal
-#      overlay and RAGFlow dials it there; external runs no service, RAGFlow joins the external
-#      overlay and dials the configured address through RAGFLOW_*;
+#      overlay and RAGFlow dials its release-scoped alias there; external runs no service,
+#      RAGFlow joins the external overlay and dials the configured address through RAGFLOW_*;
 #   3. exposure.mode renders the right edge surface (Traefik labels / a published port / neither);
 #   4. persistence toggles the volumes and the node pin together, on the backends only;
 #   5. extraNetworks, allowPrivateHosts, registration and extraEnv reach RAGFlow, and only it;
@@ -65,8 +65,12 @@ esac
 backend() { # $1 mode  $2 service  $3 env key  $4 embedded value  $5 external value  $6 external overlay
   if [ "$1" = embedded ]; then
     has_svc "$2" || note "$2 is embedded but not rendered"
-    [ "$(yq -r ".services.\"$2\".networks | join(\",\")" "$out")" = internal ] \
+    [ "$(yq -r ".services.\"$2\".networks | keys | join(\",\")" "$out")" = internal ] \
       || note "embedded $2 must sit on the internal overlay only"
+    # The alias RAGFlow dials: never the bare service name, which another stack's service on a
+    # shared overlay can answer to.
+    [ "$(yq -r ".services.\"$2\".networks.internal.aliases | join(\",\")" "$out")" = "ci-$2" ] \
+      || note "embedded $2 does not carry the release-scoped alias ci-$2 on the internal overlay"
     [ "$(yq -r ".services.\"$2\".healthcheck.test | length" "$out")" -gt 0 ] || note "embedded $2 has no healthcheck"
     expect_env "$3" "$4"
   else
@@ -78,14 +82,14 @@ backend() { # $1 mode  $2 service  $3 env key  $4 embedded value  $5 external va
     expect_env "$3" "$5"
   fi
 }
-backend "$db" mysql RAGFLOW_MYSQL_HOST mysql ragflow-e2e-mariadb ragflow-e2e-net-db
-backend "$es" elasticsearch RAGFLOW_ES_HOSTS http://elasticsearch:9200 http://ragflow-e2e-es:9201 ragflow-e2e-net-es
-backend "$kv" kvrocks RAGFLOW_KVROCKS_HOST kvrocks:6379 ragflow-e2e-redis:6380 ragflow-e2e-net-kv
-backend "$nats" nats RAGFLOW_NATS_HOST nats ragflow-e2e-nats ragflow-e2e-net-nats
+backend "$db" mysql RAGFLOW_MYSQL_HOST ci-mysql ragflow-e2e-mariadb ragflow-e2e-net-db
+backend "$es" elasticsearch RAGFLOW_ES_HOSTS http://ci-elasticsearch:9200 http://ragflow-e2e-es:9201 ragflow-e2e-net-es
+backend "$kv" kvrocks RAGFLOW_KVROCKS_HOST ci-kvrocks:6379 ragflow-e2e-redis:6380 ragflow-e2e-net-kv
+backend "$nats" nats RAGFLOW_NATS_HOST ci-nats ragflow-e2e-nats ragflow-e2e-net-nats
 if [ "$case" = extra-networks ]; then
-  backend "$s3" rustfs RAGFLOW_MINIO_HOST rustfs:9000 s3.eu-central-1.amazonaws.com:443 ""
+  backend "$s3" rustfs RAGFLOW_MINIO_HOST ci-rustfs:9000 s3.eu-central-1.amazonaws.com:443 ""
 else
-  backend "$s3" rustfs RAGFLOW_MINIO_HOST rustfs:9000 ragflow-e2e_s3:9002 ragflow-e2e-net-s3
+  backend "$s3" rustfs RAGFLOW_MINIO_HOST ci-rustfs:9000 ragflow-e2e_s3:9002 ragflow-e2e-net-s3
 fi
 if [ "$case" = external ]; then
   expect_env RAGFLOW_MYSQL_PORT 3307
@@ -106,6 +110,11 @@ fi
 if [ "$s3" = embedded ]; then
   expect_env RAGFLOW_MINIO_BUCKET '<unset>'
   expect_env RAGFLOW_MINIO_SECURE false
+fi
+# Elasticsearch 8 refuses an ELASTIC_PASSWORD_FILE other than 400/600; Swarm's default is 0444.
+if [ "$es" = embedded ]; then
+  [ "$(yq -r '.services.elasticsearch.secrets[0] | "\(.uid)/\(.mode)"' "$out")" = 1000/256 ] \
+    || note "the embedded Elasticsearch's password secret is not mounted 0400 for uid 1000"
 fi
 expect_env DB_TYPE mysql
 expect_env DOC_ENGINE elasticsearch
@@ -185,7 +194,7 @@ if [ "$case" = extra-networks ]; then
     on_net "$n" || note "extraNetworks: RAGFlow does not join $n"
     [ "$(yq -r ".networks.\"$n\".external // false" "$out")" = true ] || note "extraNetworks: $n is not external"
     for svc in mysql elasticsearch kvrocks nats; do
-      yq -r ".services.\"$svc\".networks[]" "$out" | grep -xF "$n" >/dev/null && note "extraNetworks: $svc joins $n"
+      yq -r ".services.\"$svc\".networks | keys | .[]" "$out" | grep -xF "$n" >/dev/null && note "extraNetworks: $svc joins $n"
     done
   done
   [ "$(yq -r '.networks | has("rustfs-net")' "$out")" = false ] || note "storage.network \"\" still renders an overlay"

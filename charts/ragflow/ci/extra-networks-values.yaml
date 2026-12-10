@@ -13,4 +13,4 @@ storage:
   network: ""
 extraEnv:
   MAX_CONTENT_LENGTH: 268435456
-  LOG_LEVELS: ragflow=DEBUG
+  RAGFLOW_LOG_LEVEL: debug

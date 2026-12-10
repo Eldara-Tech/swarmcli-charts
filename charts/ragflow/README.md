@@ -14,9 +14,11 @@ on port 80. It keeps no local state: everything lives in five backing services, 
 | `kvrocks` | cache, distributed locks, checkpoints (Redis protocol) | kvrocks | kvrocks or Redis, e.g. the [redis](../redis) chart |
 | `nats` | the JetStream queue the ingestion workers consume | NATS | a NATS server with JetStream |
 
-The embedded backends sit on the stack's own `internal` overlay, which nothing outside the stack
-can join, and each is pinned to one data node. RAGFlow itself has no volume and schedules
-anywhere.
+The embedded backends sit on the stack's own `internal` overlay, which is not attachable, and each
+is pinned to one data node. RAGFlow reaches each at a release-scoped alias,
+`<release>-<service>`, never the bare service name, which another stack's service on a shared
+overlay such as `traefik-public` could also answer to. RAGFlow itself has no volume and
+schedules anywhere.
 
 RAGFlow's image hardcodes every backend's port in its configuration template. The chart sets each
 connection setting as a `RAGFLOW_<SECTION>_<KEY>` environment variable instead, which overrides
@@ -52,7 +54,8 @@ any key of that configuration, so an external service may listen on any port.
    the stored credentials cannot be decrypted and every connector must be entered again.
 
    RustFS takes the S3 keys as its root keys: one word each, never its public default
-   `rustfsadmin`. kvrocks' password may not contain whitespace.
+   `rustfsadmin`. kvrocks' password may not hold whitespace, `#`, a quote or a backslash, which
+   its config file would cut or unquote.
 
 3. **`traefik-public`** (traefik and none exposure) and the overlay of every external backend are
    declared `autoCreate: false`: provision them with their charts, or pre-create them.
@@ -78,8 +81,9 @@ swarmcli charts install ragflow swarmcli-charts/ragflow \
   --set kvrocks.mode=external --set kvrocks.host=redis_redis
 ```
 
-The first start takes a few minutes: RAGFlow waits for every backend, then migrates the database,
-before it answers. The deploy waits for it (`healthcheck.startPeriod`).
+The first start takes a few minutes. RAGFlow connects to each backend once at start and exits
+while one is not up yet, so Swarm restarts it until all are; then it migrates the database before
+it answers. The deploy waits for it (`healthcheck.startPeriod`).
 
 ### Deploying with swarmcli-cd
 
@@ -138,8 +142,8 @@ nothing and RAGFlow joins the backend's `network`.
 
 ### Database
 
-RAGFlow keeps its metadata in a **MySQL-protocol** database only: it accepts `mysql`, `oceanbase`
-and `vastbase`, and refuses PostgreSQL at start, although its own `.env` lists it.
+RAGFlow's metadata database is MySQL or MariaDB here. Its `DB_TYPE` accepts `mysql`,
+`oceanbase` and `vastbase`, and it refuses PostgreSQL at start, although its own `.env` lists it.
 
 - **Embedded** — MySQL 8.4 LTS, persistent. MySQL creates `database.name` and
   `database.username` from `ragflow_db_password` on its first start; root has the same password
@@ -201,8 +205,7 @@ Cache, distributed locks and checkpoints, over the Redis protocol. RAGFlow keeps
 it needs across restarts, so it must persist and must never evict keys.
 
 - **Embedded** — kvrocks (Redis protocol on RocksDB, so nothing is evicted), persistent, started
-  with `ragflow_redis_password`. It runs as uid 999: a host directory in
-  `kvrocks.embedded.volumePath` must be writable by it.
+  with `ragflow_redis_password`. It runs as uid 999, not root.
 - **External** — kvrocks or Redis, with a password: RAGFlow always authenticates, sends `AUTH
   <password>` without a user name, and speaks neither TLS nor cluster mode. The
   [redis](../redis) chart (`redis_redis` on `redis-net`, persistent with AOF) fits; point its
@@ -244,7 +247,10 @@ should reach.
 With `persistence.enabled` (default) every embedded backend has a named volume and is pinned to
 the `persistence.nodeLabel` node. `persistence.enabled: false` drops the volumes and the pin:
 every backend restart loses its data, which suits an evaluation only. Each backend's
-`embedded.volumePath` bind-mounts a host directory instead of its named volume.
+`embedded.volumePath` bind-mounts a host directory instead of its named volume. The directory must
+exist on the data node, owned by the user the backend runs as: uid 1000 for Elasticsearch, 10001
+for RustFS, 999 for kvrocks (`install -d -o <uid> <dir>`); MySQL takes ownership of its own, and
+NATS runs as root.
 
 A consistent backup covers every backend at the same moment, since the database refers to objects,
 index entries and queue state. The simplest is cold: scale RAGFlow to 0

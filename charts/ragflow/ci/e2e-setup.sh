@@ -22,7 +22,7 @@
 set -euo pipefail
 
 case="$3"
-ADMIN_PW='rf-e2e-Admin!pw'           # == ci/e2e-check.sh; not base64, so RAGFlow takes it as plain text
+ADMIN_PW='rf-e2e-Admin!pw'           # == ci/e2e-check.sh
 DBPW="rf'e2e\"db\$pw"                # == ci/e2e-check.sh
 ESPW='rf-e2e-es-pw'
 S3_KEY=ragflowe2e                    # == ci/e2e-check.sh
