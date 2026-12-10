@@ -161,6 +161,12 @@ grep -F 'server {{ env "HARBOR_CORE" }}:8080 resolve;' "$nginxconf" >/dev/null \
   && grep -F 'server {{ env "HARBOR_PORTAL" }}:8080 resolve;' "$nginxconf" >/dev/null \
   && grep -F 'resolver 127.0.0.11' "$nginxconf" >/dev/null \
   || bad "files/nginx/nginx.conf does not re-resolve HARBOR_CORE / HARBOR_PORTAL through Swarm's DNS; resolved once at start, nginx exits while core has no healthy task"
+# No connection cache to core or portal: a cached connection outlives Swarm's drain of a
+# stopping task, and core cuts the requests still on it at exit (#414).
+for u in core portal; do
+  sed -n "/^  upstream $u {/,/^  }/p" "$nginxconf" | grep -E '^[[:space:]]*keepalive 0;' >/dev/null \
+    || bad "files/nginx/nginx.conf's upstream $u has no 'keepalive 0;'; nginx then keeps sending requests to a task Swarm is draining, until it exits mid-request (#414)"
+done
 # A variable in proxy_pass forwards the raw request URI: a `#` then carries a path past
 # `location /service/notifications` to core's unauthenticated job hooks.
 if grep -E 'proxy_pass[[:space:]]+[^;]*\$' "$nginxconf" >/dev/null; then
