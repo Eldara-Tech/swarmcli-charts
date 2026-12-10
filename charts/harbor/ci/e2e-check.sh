@@ -103,6 +103,9 @@ fi
 if [ "$case" = "ha" ]; then
   rr=harbor-e2e-redis   # the redis chart's release, ci/e2e-setup.sh
   cid_of() { docker ps -q -f "label=com.docker.swarm.service.name=$1" | sed -n 1p; }
+  # Each of a service's containers' log since $2, exited ones too, each line led by the
+  # container's ID. Not `docker service logs`, which hung for an hour after core's update.
+  logs_of() { local c; for c in $(docker ps -aq -f "label=com.docker.swarm.service.name=$1"); do docker logs --timestamps --since "$2" "$c" 2>&1 | sed "s/^/$c /"; done; }
   running() { docker service ps "$1" --filter desired-state=running --format '{{.ID}} {{.CurrentState}}' | sed -n 's/ Running.*//p' | sort | tr '\n' ' '; }
   # shellcheck disable=SC2086  # splitting the space-separated task IDs is the point
   count() { set -- $1; echo $#; }
@@ -158,8 +161,8 @@ if [ "$case" = "ha" ]; then
     # Docker's error, then what nginx and core logged meanwhile: nginx's 5xx answers and
     # errors, the SIGTERM each old core task got, and core's own errors.
     sed -n 's/^FAIL /    client: /p' "$log"
-    docker service logs --timestamps --since "$t0" "${release}_nginx" 2>&1 | grep -E '" 5[0-9][0-9] |\[error\]' | tail -n 40 | sed 's/^/    nginx: /' || true
-    docker service logs --timestamps --since "$t0" "${release}_core" 2>&1 | grep -E 'capture system signal|\[ERROR\]' | tail -n 40 | sed 's/^/    core: /' || true
+    logs_of "${release}_nginx" "$t0" | grep -E '" 5[0-9][0-9] |\[error\]' | tail -n 40 | sed 's/^/    nginx: /' || true
+    logs_of "${release}_core" "$t0" | grep -E 'capture system signal|\[ERROR\]' | tail -n 40 | sed 's/^/    core: /' || true
   fi
 
   # One core and one registry task killed at once: the others serve. A client retries a
