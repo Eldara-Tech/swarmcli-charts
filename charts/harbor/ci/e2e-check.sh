@@ -141,7 +141,7 @@ if [ "$case" = "ha" ]; then
   for round in 1 2 3 4 5; do echo "  round $round"; rm -f "$cfg/loop.stop"
   log="$cfg/loop"; : >"$log"
   t0="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  ( i=0; while [ ! -e "$log.stop" ]; do i=$((i+1)); if err="$(if [ "$round:$i" = 1:5 ]; then DOCKER_CONFIG="$cfg" docker pull -q "${img%:*}:injected-414" >/dev/null; else push_pull "loop-$i"; fi 2>&1)"; then echo ok; else echo "FAIL $(date -u +%H:%M:%S) loop-$i: $(tr '\n' ' ' <<<"$err")"; fi >>"$log"; done ) &
+  ( i=0; while [ ! -e "$log.stop" ]; do i=$((i+1)); if err="$(push_pull "loop-$i" 2>&1)"; then echo ok; else echo "FAIL $(date -u +%H:%M:%S) loop-$i: $(tr '\n' ' ' <<<"$err")"; fi >>"$log"; done ) &
   loop=$!
   old="$(running "${release}_core")"
   docker service update --detach --force "${release}_core" >/dev/null
