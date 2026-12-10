@@ -135,6 +135,7 @@ if [ "$case" = "ha" ]; then
   [ "$blobs" -gt 0 ] || bad "the registry cached no blob descriptor on the master"
 
   # Core's tasks replaced one at a time, while pushes and pulls keep going: none may fail.
+  for round in 1 2 3 4 5; do echo "  round $round"; rm -f "$cfg/loop.stop"
   log="$cfg/loop"; : >"$log"
   t0="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   ( i=0; while [ ! -e "$log.stop" ]; do i=$((i+1)); if err="$(push_pull "loop-$i" 2>&1)"; then echo ok; else echo "FAIL $(date -u +%H:%M:%S) loop-$i: $(tr '\n' ' ' <<<"$err")"; fi >>"$log"; done ) &
@@ -161,6 +162,7 @@ if [ "$case" = "ha" ]; then
     docker service logs --timestamps --since "$t0" "${release}_nginx" 2>&1 | grep -E '" 5[0-9][0-9] |\[error\]' | tail -n 40 | sed 's/^/    nginx: /' || true
     docker service logs --timestamps --since "$t0" "${release}_core" 2>&1 | grep -E 'capture system signal|\[ERROR\]' | tail -n 40 | sed 's/^/    core: /' || true
   fi
+  done
 
   # One core and one registry task killed at once: the others serve. A client retries a
   # request cut off mid-flight, so three tries.
