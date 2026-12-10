@@ -596,6 +596,197 @@
         "embedded"
       ]
     },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "network": {
+          "type": "string",
+          "minLength": 1
+        },
+        "collector": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "repository",
+                "tag"
+              ]
+            },
+            "resources": {
+              "type": "object",
+              "properties": {
+                "limits": {
+                  "type": "object",
+                  "properties": {
+                    "memory": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "memory"
+                  ]
+                }
+              },
+              "required": [
+                "limits"
+              ]
+            }
+          },
+          "required": [
+            "image",
+            "resources"
+          ]
+        },
+        "mysql": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "repository",
+                "tag"
+              ]
+            },
+            "username": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^[A-Za-z0-9_]+$"
+            },
+            "secretName": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "image",
+            "username",
+            "secretName"
+          ]
+        },
+        "elasticsearch": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "repository",
+                "tag"
+              ]
+            },
+            "username": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^[A-Za-z0-9_]+$"
+            },
+            "secretName": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "image",
+            "username",
+            "secretName"
+          ]
+        },
+        "kvrocks": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "repository",
+                "tag"
+              ]
+            }
+          },
+          "required": [
+            "image"
+          ]
+        },
+        "nats": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "repository",
+                "tag"
+              ]
+            }
+          },
+          "required": [
+            "image"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "network",
+        "collector",
+        "mysql",
+        "elasticsearch",
+        "kvrocks",
+        "nats"
+      ]
+    },
     "extraNetworks": {
       "type": "array",
       "items": {

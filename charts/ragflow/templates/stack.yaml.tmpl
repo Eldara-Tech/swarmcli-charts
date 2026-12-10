@@ -29,6 +29,33 @@
 {{- $natsEmb := eq .Values.nats.mode "embedded" }}
 {{- $anyEmb := or $dbEmb $esEmb $s3Emb $kvEmb $natsEmb }}
 
+{{- /* Metrics cover the embedded backends only: an external one is monitored where it runs. */ -}}
+{{- $metrics := .Values.metrics.enabled }}
+{{- $mysqlMetrics := and $metrics $dbEmb }}
+{{- $esMetrics := and $metrics $esEmb }}
+{{- $s3Metrics := and $metrics $s3Emb }}
+{{- $kvMetrics := and $metrics $kvEmb }}
+{{- $natsMetrics := and $metrics $natsEmb }}
+{{- if and $metrics (not $anyEmb) }}
+{{-   fail "metrics.enabled has nothing to export: RAGFlow serves no metrics itself, and the chart exports only the backends it embeds, while every backend here is external. Monitor those where they run." }}
+{{- end }}
+{{- if $metrics }}
+{{- /* The metrics overlay is an overlay of its own. requirements.yaml declares every other name
+       autoCreate:false and this one autoCreate:true, and swarmcli takes the FIRST entry with a
+       matching name, so a shared name would quietly flip one of them; `internal` is the stack's
+       own. Checked against every name, whatever the modes, for the same reason. */ -}}
+{{-   if has .Values.metrics.network (concat (list "internal" .Values.exposure.network .Values.database.network .Values.elasticsearch.network .Values.storage.network .Values.kvrocks.network .Values.nats.network) .Values.extraNetworks) }}
+{{-     fail (printf "metrics.network (%q) is also one of the chart's other overlays (internal / exposure.network / a backend's network / extraNetworks). Give the collector an overlay of its own: Prometheus joins it, and the default is monitoring." .Values.metrics.network) }}
+{{-   end }}
+{{- /* MySQL resets this user's password and connection limit at every start. */ -}}
+{{-   if and $mysqlMetrics (has .Values.metrics.mysql.username (list .Values.database.username "root")) }}
+{{-     fail (printf "metrics.mysql.username (%q) must differ from database.username and root: MySQL resets the exporter user's password and limits it to 3 connections at every start." .Values.metrics.mysql.username) }}
+{{-   end }}
+{{-   if and $esMetrics (has .Values.metrics.elasticsearch.username (list "elastic" "kibana" "kibana_system" "logstash_system" "beats_system" "apm_system" "remote_monitoring_user")) }}
+{{-     fail (printf "metrics.elasticsearch.username (%q) is a built-in Elasticsearch user: the exporter needs a user of its own, which the chart creates and whose password it resets." .Values.metrics.elasticsearch.username) }}
+{{-   end }}
+{{- end }}
+
 {{- /* Named-volume names cannot contain '/': that is how you would try to smuggle a host path
        into the named-volume slot, and docker compose otherwise emits a cryptic error. */ -}}
 {{- if .Values.persistence.enabled }}
@@ -261,7 +288,11 @@ services:
          "Access denied" too, so it needs no credentials, and TCP stays closed while the image's
          first-start initialisation runs on the socket only. The image splices the password into
          its first-start SQL unescaped (IDENTIFIED BY '...'), so a quote breaks the
-         initialisation and a backslash yields another password: the wrapper refuses both. */}}
+         initialisation and a backslash yields another password: the wrapper refuses both.
+         With metrics on, the wrapper also writes an init file that mysqld runs at every start,
+         initialisation included: it creates the exporter's user, or resets its password, with
+         PROCESS and REPLICATION CLIENT only. root exists only inside this container, so no
+         separate job could; the file lives in /tmp, readable by mysql alone. */}}
   mysql:
     image: {{ .Values.database.embedded.image.repository }}:{{ .Values.database.embedded.image.tag }}
     entrypoint:
@@ -271,7 +302,18 @@ services:
       - >-
         f=/run/secrets/{{ .Values.database.passwordSecretName }};
         case "$$(cat "$$f" 2>/dev/null)" in ''|*"'"*|*'\'*) echo "$$f is missing or empty, or the password holds a quote or backslash, which MySQL's first-start SQL does not escape - refusing to start" >&2; exit 1;; esac;
+{{- if $mysqlMetrics }}
+        f=/run/secrets/{{ .Values.metrics.mysql.secretName }};
+        e="$$(cat "$$f" 2>/dev/null)";
+        case "$$e" in ''|*"'"*|*'\'*) echo "$$f is missing or empty, or the password holds a quote or backslash - refusing to start" >&2; exit 1;; esac;
+        u="'{{ .Values.metrics.mysql.username }}'@'%'";
+        umask 077;
+        printf "CREATE USER IF NOT EXISTS %s IDENTIFIED BY '%s' WITH MAX_USER_CONNECTIONS 3;\nALTER USER %s IDENTIFIED BY '%s' WITH MAX_USER_CONNECTIONS 3;\nGRANT PROCESS, REPLICATION CLIENT ON *.* TO %s;\n" "$$u" "$$e" "$$u" "$$e" "$$u" > /tmp/ragflow-exporter.sql;
+        chown mysql:mysql /tmp/ragflow-exporter.sql;
+        exec docker-entrypoint.sh mysqld --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --max-connections=1000 --init-file=/tmp/ragflow-exporter.sql
+{{- else }}
         exec docker-entrypoint.sh mysqld --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --max-connections=1000
+{{- end }}
     environment:
       MYSQL_DATABASE: {{ .Values.database.name | quote }}
       MYSQL_USER: {{ .Values.database.username | quote }}
@@ -280,6 +322,9 @@ services:
       MYSQL_ROOT_HOST: localhost
     secrets:
       - {{ .Values.database.passwordSecretName }}
+{{- if $mysqlMetrics }}
+      - {{ .Values.metrics.mysql.secretName }}
+{{- end }}
     networks:
       internal:
         aliases:
@@ -409,6 +454,15 @@ services:
       RUSTFS_OBS_LOG_DIRECTORY: ""
       # The image is pinned and Renovate moves the pin; no call home for updates.
       RUSTFS_CHECK_UPDATE: "false"
+{{- if $s3Metrics }}
+      # metrics.enabled: OTLP/HTTP to the collector; RustFS appends /v1/metrics. Traces and logs
+      # stay off, and with any endpoint set RustFS writes its log to stdout only when
+      # LOG_STDOUT_ENABLED says so.
+      RUSTFS_OBS_ENDPOINT: "http://{{ $alias }}-metrics:4318"
+      RUSTFS_OBS_TRACES_EXPORT_ENABLED: "false"
+      RUSTFS_OBS_LOGS_EXPORT_ENABLED: "false"
+      RUSTFS_OBS_LOG_STDOUT_ENABLED: "true"
+{{- end }}
     secrets:
       - {{ .Values.storage.accessKeySecretName }}
       - {{ .Values.storage.secretKeySecretName }}
@@ -538,6 +592,261 @@ services:
         condition: any
 {{- end }}
 
+{{- /* Metrics. The exporters sit on the internal overlay only and carry no labels: the
+       collector at the end is the only service on metrics.network. Each reads its credential
+       in a wrapper, so none reaches the manifest, `docker inspect` or an argv, and each takes
+       placement.constraints only: they keep no state. */ -}}
+{{- if $mysqlMetrics }}
+
+  # mysqld-exporter, as the user MySQL's init file creates. tasks.<release>_mysql names this
+  # release's task and resolves to nothing while it has none, so a stopped database reads as
+  # mysql_up 0 at once.
+  mysql-exporter:
+    image: {{ .Values.metrics.mysql.image.repository }}:{{ .Values.metrics.mysql.image.tag }}
+    entrypoint:
+      - /bin/sh
+      - -c
+    command:
+      - >-
+        export MYSQLD_EXPORTER_PASSWORD="$$(cat /run/secrets/{{ .Values.metrics.mysql.secretName }})";
+        exec /bin/mysqld_exporter --mysqld.address=tasks.{{ .Release.Name }}_mysql:3306 --mysqld.username={{ .Values.metrics.mysql.username }}
+    secrets:
+      - {{ .Values.metrics.mysql.secretName }}
+    networks:
+      - internal
+    deploy:
+      replicas: 1
+{{- if .Values.placement.constraints }}
+      placement:
+        constraints:
+{{- range .Values.placement.constraints }}
+          - {{ . }}
+{{- end }}
+{{- end }}
+      restart_policy:
+        condition: any
+{{- end }}
+
+{{- if $esMetrics }}
+
+  # Creates the exporter's role (cluster `monitor`, nothing else) and user, or resets its
+  # password, through the security API as `elastic`, then exits. Both PUTs are idempotent.
+  # curl reads `elastic`'s credentials from a config on stdin (-K -) and the bodies from files
+  # in this container's /tmp, so no password reaches an argv. Swarm runs it again only when its
+  # spec changes, which a new metrics.elasticsearch.secretName does. on-failure, not none: a
+  # first install can take longer than the loop for Elasticsearch to answer.
+  elasticsearch-exporter-user:
+    image: {{ .Values.elasticsearch.embedded.image.repository }}:{{ .Values.elasticsearch.embedded.image.tag }}
+    entrypoint:
+      - /bin/bash
+      - -c
+    command:
+      - |-
+        set -eu
+        p="$$(cat /run/secrets/{{ .Values.metrics.elasticsearch.secretName }})"
+        case "$$p" in ''|*[[:space:]]*|*'"'*|*'\'*) echo "/run/secrets/{{ .Values.metrics.elasticsearch.secretName }} is missing or empty, or the password holds whitespace, a quote or a backslash - refusing to start" >&2; exit 1;; esac
+        e="$$(cat /run/secrets/{{ .Values.elasticsearch.passwordSecretName }})"
+        e="$${e//\\/\\\\}"
+        e="$${e//\"/\\\"}"
+        umask 077
+        printf '{"cluster":["monitor"]}' > /tmp/role.json
+        printf '{"password":"%s","roles":["{{ .Values.metrics.elasticsearch.username }}"]}' "$$p" > /tmp/user.json
+        es=http://{{ $alias }}-elasticsearch:9200/_security
+        put() { printf 'user = "elastic:%s"\n' "$$e" | curl -fsS -K - -o /dev/null -X PUT -H 'Content-Type: application/json' --data-binary "@$$2" "$$es/$$1"; }
+        err=""
+        for _ in $$(seq 1 120); do
+          if err="$$(put role/{{ .Values.metrics.elasticsearch.username }} /tmp/role.json 2>&1 && put user/{{ .Values.metrics.elasticsearch.username }} /tmp/user.json 2>&1)"; then
+            echo "elasticsearch: exporter user {{ .Values.metrics.elasticsearch.username }} is ready"
+            exit 0
+          fi
+          sleep 5
+        done
+        echo "elasticsearch: the exporter user was not created; last error: $$err" >&2
+        exit 1
+    secrets:
+      - {{ .Values.elasticsearch.passwordSecretName }}
+      - {{ .Values.metrics.elasticsearch.secretName }}
+    networks:
+      - internal
+    deploy:
+      replicas: 1
+{{- if .Values.placement.constraints }}
+      placement:
+        constraints:
+{{- range .Values.placement.constraints }}
+          - {{ . }}
+{{- end }}
+{{- end }}
+      restart_policy:
+        condition: on-failure
+
+  # elasticsearch-exporter, as that user. It reads the user from ES_USERNAME/ES_PASSWORD, which
+  # the wrapper exports; the default collectors need cluster `monitor` only.
+  elasticsearch-exporter:
+    image: {{ .Values.metrics.elasticsearch.image.repository }}:{{ .Values.metrics.elasticsearch.image.tag }}
+    entrypoint:
+      - /bin/sh
+      - -c
+    command:
+      - >-
+        export ES_USERNAME={{ .Values.metrics.elasticsearch.username }} ES_PASSWORD="$$(cat /run/secrets/{{ .Values.metrics.elasticsearch.secretName }})";
+        exec /bin/elasticsearch_exporter --es.uri=http://{{ $alias }}-elasticsearch:9200
+    secrets:
+      - {{ .Values.metrics.elasticsearch.secretName }}
+    networks:
+      - internal
+    deploy:
+      replicas: 1
+{{- if .Values.placement.constraints }}
+      placement:
+        constraints:
+{{- range .Values.placement.constraints }}
+          - {{ . }}
+{{- end }}
+{{- end }}
+      restart_policy:
+        condition: any
+{{- end }}
+
+{{- if $kvMetrics }}
+
+  # kvrocks-exporter, with kvrocks' password: its only credential, since kvrocks has no ACL.
+  # The password goes in a file keyed to kvrocks' address, which the exporter consults only for
+  # that address, so its /scrape?target= endpoint sends it nowhere else. The kvrocks wrapper
+  # already refuses a password with a quote or backslash, so it is safe inside the JSON.
+  kvrocks-exporter:
+    image: {{ .Values.metrics.kvrocks.image.repository }}:{{ .Values.metrics.kvrocks.image.tag }}
+    entrypoint:
+      - /bin/sh
+      - -c
+    command:
+      - >-
+        set -eu;
+        p="$$(cat /run/secrets/{{ .Values.kvrocks.passwordSecretName }})";
+        umask 077;
+        printf '{"redis://{{ $alias }}-kvrocks:6379":"%s"}' "$$p" > /tmp/kvrocks-password.json;
+        exec kvrocks_exporter --kvrocks.addr=redis://{{ $alias }}-kvrocks:6379 --kvrocks.password-file=/tmp/kvrocks-password.json
+    secrets:
+      - {{ .Values.kvrocks.passwordSecretName }}
+    networks:
+      - internal
+    deploy:
+      replicas: 1
+{{- if .Values.placement.constraints }}
+      placement:
+        constraints:
+{{- range .Values.placement.constraints }}
+          - {{ . }}
+{{- end }}
+{{- end }}
+      restart_policy:
+        condition: any
+{{- end }}
+
+{{- if $natsMetrics }}
+
+  # prometheus-nats-exporter, reading the NATS monitoring port; -jsz=all is what adds the
+  # stream limits and the consumers. NATS takes no credential.
+  nats-exporter:
+    image: {{ .Values.metrics.nats.image.repository }}:{{ .Values.metrics.nats.image.tag }}
+    command: ["-varz", "-healthz", "-jsz=all", "http://{{ $alias }}-nats:8222"]
+    networks:
+      - internal
+    deploy:
+      replicas: 1
+{{- if .Values.placement.constraints }}
+      placement:
+        constraints:
+{{- range .Values.placement.constraints }}
+          - {{ . }}
+{{- end }}
+{{- end }}
+      restart_policy:
+        condition: any
+{{- end }}
+
+{{- if $metrics }}
+
+  # An OpenTelemetry Collector: it scrapes each exporter over the internal overlay, receives
+  # RustFS's OTLP push there (at its alias), and serves all of it to Prometheus on
+  # metrics.network, port 8889, the only port this chart puts there. Each scrape job keeps only
+  # its own metric family and the synthesized `up`; every series keeps its origin as
+  # exported_job (mysql, elasticsearch, kvrocks, nats, or RustFS for the push), which
+  # monitoring/ selects on. Anything on the internal overlay can push to it unauthenticated, so
+  # the memory_limiter, first in the pipeline, refuses pushes from 150 MiB and forces a GC at
+  # 200 MiB, below the service's memory limit. The image has no shell, so there is no
+  # healthcheck; a collector that stops answering is prometheus-stack's TargetDown.
+  metrics:
+    image: {{ .Values.metrics.collector.image.repository }}:{{ .Values.metrics.collector.image.tag }}
+    command:
+      - --config=env:COLLECTOR_CONFIG
+    environment:
+      COLLECTOR_CONFIG: |
+        receivers:
+{{- if or $mysqlMetrics $esMetrics $kvMetrics $natsMetrics }}
+          prometheus:
+            config:
+              scrape_configs:
+{{- range $job := list (list $mysqlMetrics "mysql" "mysql-exporter:9104" "mysql_.+|up") (list $esMetrics "elasticsearch" "elasticsearch-exporter:9114" "elasticsearch_.+|up") (list $kvMetrics "kvrocks" "kvrocks-exporter:9121" "kvrocks_.+|up") (list $natsMetrics "nats" "nats-exporter:7777" "gnatsd_.+|jetstream_.+|up") }}
+{{-   if index $job 0 }}
+                - job_name: {{ index $job 1 }}
+                  scrape_interval: 15s
+                  metric_relabel_configs:
+                    - source_labels: [__name__]
+                      regex: "{{ index $job 3 }}"
+                      action: keep
+                  static_configs:
+                    - targets: [tasks.{{ $.Release.Name }}_{{ index $job 2 }}]
+{{-   end }}
+{{- end }}
+{{- end }}
+{{- if $s3Metrics }}
+          otlp:
+            protocols:
+              http:
+                endpoint: 0.0.0.0:4318
+{{- end }}
+        processors:
+          memory_limiter:
+            check_interval: 1s
+            limit_mib: 200
+            spike_limit_mib: 50
+        exporters:
+          prometheus:
+            endpoint: 0.0.0.0:8889
+            without_scope_info: true
+        service:
+          pipelines:
+            metrics:
+              receivers: [{{ if or $mysqlMetrics $esMetrics $kvMetrics $natsMetrics }}prometheus{{ if $s3Metrics }}, {{ end }}{{ end }}{{ if $s3Metrics }}otlp{{ end }}]
+              processors: [memory_limiter]
+              exporters: [prometheus]
+    networks:
+      internal:
+        aliases:
+          - {{ $alias }}-metrics
+      {{ .Values.metrics.network }}: {}
+    deploy:
+      replicas: 1
+{{- if .Values.placement.constraints }}
+      placement:
+        constraints:
+{{- range .Values.placement.constraints }}
+          - {{ . }}
+{{- end }}
+{{- end }}
+      resources:
+        limits:
+          memory: {{ .Values.metrics.collector.resources.limits.memory | quote }}
+      restart_policy:
+        condition: any
+      # Exactly the two discovery labels: every deploy label of a service that opts in is
+      # readable through Prometheus's targets API.
+      labels:
+        - "prometheus.io/scrape=true"
+        - "prometheus.io/port=8889"
+{{- end }}
+
 {{- /* Volumes: each embedded backend's, only when it is a MANAGED named volume (host-path
        mounts declare none). */ -}}
 {{- $namedVols := list }}
@@ -555,8 +864,12 @@ volumes:
 {{- end }}
 {{- end }}
 
+{{- $allSecrets := $secrets }}
+{{- if $mysqlMetrics }}{{ $allSecrets = append $allSecrets .Values.metrics.mysql.secretName }}{{ end }}
+{{- if $esMetrics }}{{ $allSecrets = append $allSecrets .Values.metrics.elasticsearch.secretName }}{{ end }}
+
 secrets:
-{{- range $secrets }}
+{{- range $allSecrets | uniq }}
   {{ . }}:
     external: true
 {{- end }}
@@ -567,6 +880,10 @@ networks:
   {{ . }}:
     external: true
 {{-   end }}
+{{- end }}
+{{- if $metrics }}
+  {{ .Values.metrics.network }}:
+    external: true
 {{- end }}
 {{- if $anyEmb }}
   internal:

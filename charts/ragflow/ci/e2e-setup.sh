@@ -4,9 +4,10 @@
 # install`, once per fixture:
 #   $1 = release name   $2 = chart directory   $3 = fixture case name
 # It provisions the external prerequisites swarmcli validates but never creates:
-#   * every secret the chart mounts, with dummy values. The database password holds " and $,
-#     which would break a value spliced into RAGFlow's YAML template or a shell line (not ',
-#     which the embedded MySQL refuses: its image splices the password into SQL unescaped);
+#   * every secret the chart mounts, the exporters' included, with dummy values. The database
+#     password holds " and $, which would break a value spliced into RAGFlow's YAML template or
+#     a shell line (not ', which the embedded MySQL refuses: its image splices the password
+#     into SQL unescaped);
 #   * the persistence node label, and traefik-public (default/none fixtures);
 #   * external: the five backends ci/external-values.yaml points at, each on a NON-default port
 #     and an overlay of its own (ragflow-e2e-net-*), so every address reaches RAGFlow through
@@ -43,6 +44,9 @@ secret ragflow_elastic_password "$ESPW"
 secret ragflow_s3_access_key "$S3_KEY"
 secret ragflow_s3_secret_key "$S3_SECRET"
 secret ragflow_redis_password "$REDIS_PW"
+# The exporters' own users (metrics.enabled, the embedded case).
+secret ragflow_mysql_exporter_password rf-e2e-mysql-exporter   # == ci/e2e-check.sh
+secret ragflow_es_exporter_password rf-e2e-es-exporter         # == ci/e2e-check.sh
 
 node="$(docker node ls --format '{{.ID}} {{.Self}}' 2>/dev/null | awk '$2=="true"{print $1; exit}')"
 [ -n "$node" ] || node="$(docker node ls -q 2>/dev/null | sed -n 1p)"

@@ -4,7 +4,8 @@
 # uninstalled (and before a case, to clean up a crashed run), so it must be idempotent and
 # must never fail:
 #   $1 = release name   $2 = chart directory   $3 = fixture case name
-# It removes exactly what ci/e2e-setup.sh created, and leaves the shared traefik-public.
+# It removes exactly what ci/e2e-setup.sh created, and leaves the shared traefik-public and the
+# monitoring overlay swarmcli creates for metrics.enabled.
 set -uo pipefail
 
 docker service rm ragflow-e2e-mariadb ragflow-e2e-es ragflow-e2e_s3 ragflow-e2e-redis ragflow-e2e-nats >/dev/null 2>&1 || true
@@ -18,7 +19,8 @@ for n in db es s3 kv nats; do
 done
 
 for s in ragflow_admin_password ragflow_secret_key ragflow_connector_key ragflow_db_password \
-         ragflow_elastic_password ragflow_s3_access_key ragflow_s3_secret_key ragflow_redis_password; do
+         ragflow_elastic_password ragflow_s3_access_key ragflow_s3_secret_key ragflow_redis_password \
+         ragflow_mysql_exporter_password ragflow_es_exporter_password; do
   docker secret rm "$s" >/dev/null 2>&1 || true
 done
 

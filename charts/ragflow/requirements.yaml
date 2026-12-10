@@ -50,6 +50,11 @@ networks:
     autoCreate: false
     description: "extraNetworks entry - an existing overlay RAGFlow joins to reach a service on it; never created here"
   # {{ end }}
+  - name: "{{ .Values.metrics.network }}"
+    driver: overlay
+    attachable: true
+    autoCreate: true
+    description: "metrics.enabled only - overlay Prometheus scrapes the metrics collector on (the prometheus-stack chart's network)"
 secrets:
   - name: "{{ .Values.admin.passwordSecretName }}"
     description: "Password of the superuser RAGFlow creates on its first start (admin.email). Pre-create: printf '%s' '<password>' | docker secret create ragflow_admin_password -"
@@ -67,3 +72,7 @@ secrets:
     description: "S3 secret key (embedded: RustFS's root secret key; no whitespace, not rustfsadmin)"
   - name: "{{ .Values.kvrocks.passwordSecretName }}"
     description: "kvrocks/Redis password (embedded: the password kvrocks starts with; no whitespace, #, quote or backslash)"
+  - name: "{{ .Values.metrics.mysql.secretName }}"
+    description: "metrics.enabled with an embedded database only - password of the MySQL exporter user. Pre-create: openssl rand -hex 24 | tr -d '\\n' | docker secret create ragflow_mysql_exporter_password -"
+  - name: "{{ .Values.metrics.elasticsearch.secretName }}"
+    description: "metrics.enabled with an embedded Elasticsearch only - password of the exporter user. Pre-create: openssl rand -hex 24 | tr -d '\\n' | docker secret create ragflow_es_exporter_password -"

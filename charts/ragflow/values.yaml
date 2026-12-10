@@ -278,6 +278,77 @@ nats:
     volumeName: ragflow-nats
     volumePath: ""
 
+# Prometheus metrics for the EMBEDDED backends (off by default; nothing below renders while it
+# is off). RAGFlow itself serves no metrics. An external backend is monitored where it runs:
+# this repository's mariadb, elasticsearch, rustfs and redis charts each have metrics of their
+# own.
+#
+# One OpenTelemetry Collector, <release>_metrics, is the only service on `network`, carrying
+# the two discovery labels prometheus.io/scrape=true and prometheus.io/port=8889, as the
+# prometheus-stack chart finds it. It scrapes an exporter per embedded backend over the stack's
+# internal overlay and receives RustFS's own OTLP push there. The exporters never join
+# `network`: mysqld-exporter's and elasticsearch-exporter's /probe endpoints send their
+# credentials to whatever host a caller names.
+#   mysql          mysqld-exporter, as its own user (`username`, PROCESS and REPLICATION CLIENT
+#                  only, never the application's account) with the password in `secretName`.
+#                  MySQL creates that user at every start from an init file, because its root
+#                  account exists only inside its container: turning metrics on or off, or a
+#                  new secretName, RESTARTS MySQL once. No quote or backslash in the password.
+#   elasticsearch  elasticsearch-exporter, as its own user with a role holding cluster
+#                  `monitor` only, which a one-shot creates through the security API with the
+#                  `elastic` password. Elasticsearch itself is not restarted.
+#   kvrocks        kvrocks-exporter, with kvrocks' only credential, its password: kvrocks has no
+#                  ACL. The exporter keeps it in a file keyed to kvrocks' address, so its
+#                  /scrape endpoint will not send it anywhere else, and it is reachable only on
+#                  the internal overlay.
+#   nats           prometheus-nats-exporter, reading the NATS monitoring port: no credential.
+#   storage        RustFS pushes OTLP to the collector, which changes its environment: turning
+#                  metrics on or off RESTARTS RustFS once.
+# Pre-create the two exporter secrets (random, no whitespace, quote or backslash):
+#   openssl rand -hex 24 | tr -d '\n' | docker secret create ragflow_mysql_exporter_password -
+#   openssl rand -hex 24 | tr -d '\n' | docker secret create ragflow_es_exporter_password -
+# Rotate one by creating a new secret and pointing secretName at it. The chart also ships alert
+# rules and a dashboard under monitoring/, which it does not deploy (README § Metrics).
+metrics:
+  enabled: false
+  # External overlay the collector shares with Prometheus. Nothing else of this chart joins it.
+  # requirements.yaml declares it autoCreate:true.
+  network: monitoring
+  # Concrete tags, not appVersion: these are further images, and Renovate's helm-values manager
+  # maintains pins written here.
+  collector:
+    image:
+      repository: otel/opentelemetry-collector
+      tag: "0.165.0"
+    # Its memory_limiter refuses pushes from 150 MiB and forces a GC at 200 MiB, so keep this
+    # at 256M or more.
+    resources:
+      limits:
+        memory: "256M"
+  mysql:
+    image:
+      repository: prom/mysqld-exporter
+      tag: "v0.21.0"
+    # Must differ from database.username: MySQL resets this user's password and limits at
+    # every start.
+    username: exporter
+    secretName: ragflow_mysql_exporter_password
+  elasticsearch:
+    image:
+      repository: prometheuscommunity/elasticsearch-exporter
+      tag: "v1.11.0"
+    # The user and its role (same name). Must not be `elastic` or another built-in user.
+    username: ragflow_exporter
+    secretName: ragflow_es_exporter_password
+  kvrocks:
+    image:
+      repository: kvrocks/kvrocks-exporter
+      tag: "1.0.11"
+  nats:
+    image:
+      repository: natsio/prometheus-nats-exporter
+      tag: "0.20.3"
+
 # Extra EXTERNAL overlays RAGFlow joins, to reach services by name that the values above do not
 # cover: an Ollama or vLLM for models, a database to sync from, an MCP server. Each must exist
 # already: none is created here (requirements.yaml, autoCreate: false). Reaching a data source,

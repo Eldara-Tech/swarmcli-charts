@@ -14,7 +14,12 @@
 #     writes a metadata row and an object;
 #   * no credential appears in `docker service inspect` of RAGFlow.
 # Per fixture:
-#   * embedded: kvrocks runs as uid 999, not root;
+#   * embedded: kvrocks runs as uid 999, not root; and, with metrics on, the collector on the
+#     monitoring overlay serves every backend healthy (mysql_up 1 with no failed collector,
+#     Elasticsearch read by the exporter's own user, kvrocks_up 1, NATS healthy, RustFS pushing)
+#     and every series monitoring/ reads; the MySQL exporter user holds exactly PROCESS and
+#     REPLICATION CLIENT and the Elasticsearch role exactly cluster `monitor`; no exporter
+#     answers on the monitoring overlay; and promtool passes ci/ragflow-rules-test.yml;
 #   * external: the object landed in the configured bucket under the configured prefix, and
 #     kvrocks.db took effect (keys in Redis database 2, none in RAGFlow's default 1).
 #
@@ -27,6 +32,9 @@ ADMIN_PW='rf-e2e-Admin!pw'
 S3_KEY=ragflowe2e
 S3_SECRET=ragflowe2esecret0123456789
 REDIS_PW=rfe2eredispw
+# shellcheck disable=SC2016 # a literal $, on purpose
+DBPW='rf"e2e$db-pw'
+ESPW='rf-e2e-es-pw'
 USER_EMAIL=e2e@example.com
 USER_PW='rf-e2e-User!pw'
 # RAGFlow's clients send a password as RSA(base64(password)), and the server stores the superuser
@@ -134,6 +142,69 @@ case "$case" in
   embedded)
     uid="$(docker exec "$(cid_of "${release}_kvrocks")" id -u)"
     if [ "$uid" = 999 ]; then note "kvrocks: runs as uid 999"; else bad "kvrocks runs as uid '$uid', not 999"; fi
+
+    # Metrics, read as Prometheus does: from the monitoring overlay, through the collector.
+    # RustFS pushes every 30 seconds and the Elasticsearch user may still be on its way, so wait
+    # until every backend reports.
+    scrape() { docker run --rm --network monitoring "$CURL_IMAGE" -sS --max-time 20 "http://${release}_metrics:8889/metrics"; }
+    healthy() {
+      grep -E '^mysql_up\{[^}]*\} 1$' <<<"$1" >/dev/null \
+        && grep -E '^elasticsearch_scrape_success\{[^}]*collector="cluster-info"[^}]*\} 1$' <<<"$1" >/dev/null \
+        && grep -E '^kvrocks_up\{[^}]*\} 1$' <<<"$1" >/dev/null \
+        && grep -E '^gnatsd_healthz_status_value\{[^}]*\} 1$' <<<"$1" >/dev/null \
+        && grep -E '^rustfs_system_process_uptime_seconds\{' <<<"$1" >/dev/null
+    }
+    m=""
+    for _ in $(seq 1 40); do
+      m="$(scrape 2>/dev/null || true)"
+      healthy "$m" && break
+      sleep 5
+    done
+    if healthy "$m"; then
+      note "metrics: MySQL, Elasticsearch, kvrocks and NATS healthy through their exporters, RustFS pushing"
+    else
+      bad "metrics: not every backend reports healthy through the collector; mysql_up/elasticsearch_scrape_success/kvrocks_up/gnatsd_healthz/rustfs lines: $(grep -E '^(mysql_up|elasticsearch_scrape_success|kvrocks_up|gnatsd_healthz_status_value|up)\{' <<<"$m" | tr '\n' ' ')"
+    fi
+    failed="$(grep -E '^mysql_exporter_collector_success\{[^}]*\} 0$' <<<"$m" || true)"
+    [ -z "$failed" ] || bad "metrics: mysqld-exporter collectors failing: $failed"
+    # Every series the shipped rules and dashboard read must exist, or an alert can never fire.
+    chart_abs="$(cd "$2" && pwd)"
+    wanted="$(cat "$chart_abs/monitoring/ragflow-rules.yml" "$chart_abs/monitoring/ragflow-dashboard.json" \
+      | grep -oE '(mysql|elasticsearch|kvrocks|gnatsd|jetstream|rustfs)_[a-z0-9_]+' | sort -u)"
+    missing=""
+    for metric in $wanted; do
+      grep -E "^${metric}[{ ]" <<<"$m" >/dev/null || missing="$missing $metric"
+    done
+    if [ -z "$missing" ]; then note "metrics: every series monitoring/ reads is served"; else bad "metrics: monitoring/ reads series the collector does not serve:$missing"; fi
+    # Least privilege, as the servers themselves report it.
+    grants="$(docker exec -e MYSQL_PWD="$DBPW" "$(cid_of "${release}_mysql")" mysql -uroot -N -e "SHOW GRANTS FOR 'exporter'@'%'" 2>&1 || true)"
+    # shellcheck disable=SC2016 # backquotes are MySQL's, not a command substitution
+    if [ "$grants" = 'GRANT PROCESS, REPLICATION CLIENT ON *.* TO `exporter`@`%`' ]; then
+      note "metrics: the MySQL exporter user holds PROCESS and REPLICATION CLIENT only"
+    else
+      bad "metrics: the MySQL exporter user's grants are: $grants"
+    fi
+    role="$(printf 'user = "elastic:%s"\n' "$ESPW" | docker exec -i "$(cid_of "${release}_elasticsearch")" \
+      curl -sS -K - http://127.0.0.1:9200/_security/role/ragflow_exporter 2>&1 || true)"
+    if [ "$(jq -c '.ragflow_exporter | [.cluster, .indices]' <<<"$role" 2>/dev/null)" = '[["monitor"],[]]' ]; then
+      note "metrics: the Elasticsearch exporter role holds cluster monitor only"
+    else
+      bad "metrics: the Elasticsearch exporter role is: $role"
+    fi
+    # The exporters stay off the monitoring overlay: their /probe would send their credentials
+    # anywhere a caller names.
+    for e in mysql-exporter:9104 elasticsearch-exporter:9114 kvrocks-exporter:9121 nats-exporter:7777; do
+      code="$(docker run --rm --network monitoring "$CURL_IMAGE" -s -o /dev/null -w '%{http_code}' --max-time 5 "http://tasks.${release}_${e}/metrics" 2>/dev/null || true)"
+      [ "$code" = 000 ] || bad "metrics: ${e%%:*} answers on the monitoring overlay (HTTP $code)"
+    done
+    # The rules, under the promtool of the Prometheus the prometheus-stack chart runs.
+    prom_tag="$(sed -n 's/^appVersion: *"\(.*\)"$/\1/p' "$chart_abs/../prometheus-stack/Chart.yaml")"
+    if out="$(docker run --rm --entrypoint promtool -v "$chart_abs:/chart:ro" "prom/prometheus:${prom_tag:?no appVersion in charts/prometheus-stack/Chart.yaml}" \
+        test rules /chart/ci/ragflow-rules-test.yml 2>&1)"; then
+      note "metrics: promtool passes ci/ragflow-rules-test.yml"
+    else
+      bad "metrics: promtool test rules failed: $out"
+    fi
     ;;
   external)
     listing="$(docker exec "$(cid_of ragflow-e2e_s3)" curl -s --max-time 10 --aws-sigv4 'aws:amz:us-east-1:s3' \

@@ -14,7 +14,11 @@
 #   3. exposure.mode renders the right edge surface (Traefik labels / a published port / neither);
 #   4. persistence toggles the volumes and the node pin together, on the backends only;
 #   5. extraNetworks, allowPrivateHosts, registration and extraEnv reach RAGFlow, and only it;
-#   6. every render-time refusal still fires (default fixture).
+#   6. metrics: nothing while off; while on, the collector is the only service on the metrics
+#      overlay, with exactly the two discovery labels, scraping one exporter per embedded backend
+#      that sits on the internal overlay alone, and receiving RustFS's push only when RustFS is
+#      embedded;
+#   7. every render-time refusal still fires (default fixture).
 set -euo pipefail
 
 out="$1"
@@ -215,7 +219,77 @@ else
   expect_env ENABLE_REGISTER 0
 fi
 
-# 6. The refusals, rendered from this chart with SWARMCLI (test-charts.sh sets it). A guard that
+# 6. Metrics. A service's networks are a list or, with aliases, a map.
+nets_of() { yq -r ".services.\"$1\".networks | ((select(tag == \"!!map\") | keys | .[]), (select(tag == \"!!seq\") | .[]))" "$out"; }
+metric_svcs="$(yq -r '.services | keys | .[] | select(test("-exporter(-user)?$") or . == "metrics")' "$out")"
+case "$case" in
+  embedded|extra-networks) metrics=on ;;
+  *) metrics=off ;;
+esac
+if [ "$metrics" = off ]; then
+  [ -z "$metric_svcs" ] || note "metrics off: rendered $(tr '\n' ' ' <<<"$metric_svcs")"
+  [ "$(yq -r '.networks | has("monitoring")' "$out")" = false ] || note "metrics off: the monitoring overlay is declared"
+  if has_svc mysql; then
+    grep -F -- '--init-file' <<<"$(yq -r '.services.mysql.command[0]' "$out")" >/dev/null && note "metrics off: MySQL runs an init file"
+  fi
+  if has_svc rustfs; then
+    [ "$(yq -r '.services.rustfs.environment.RUSTFS_OBS_ENDPOINT // "<unset>"' "$out")" = "<unset>" ] || note "metrics off: RustFS pushes OTLP"
+  fi
+else
+  # Only the collector joins the metrics overlay, and Prometheus reads every deploy label of a
+  # service that opts in, so it carries the two discovery labels and nothing else.
+  for svc in $(yq -r '.services | keys | .[]' "$out"); do
+    if grep -qxF monitoring <<<"$(nets_of "$svc")"; then
+      [ "$svc" = metrics ] || note "metrics: $svc joins the monitoring overlay; only the collector may"
+    fi
+  done
+  [ "$(yq -r '.services.metrics.deploy.labels | sort | join(",")' "$out")" = "prometheus.io/port=8889,prometheus.io/scrape=true" ] \
+    || note "metrics: the collector's labels are not exactly the two discovery labels"
+  [ "$(yq -r '.services.metrics.ports // [] | length' "$out")" = 0 ] || note "metrics: the collector publishes a port"
+  [ "$(yq -r '.services.metrics.networks.internal.aliases | join(",")' "$out")" = ci-metrics ] \
+    || note "metrics: the collector lacks its alias ci-metrics on the internal overlay"
+  [ "$(yq -r '.networks.monitoring.external // false' "$out")" = true ] || note "metrics: the monitoring overlay is not external"
+  # Exporters: internal overlay only, no labels, no port, no environment (credentials are read
+  # by their wrappers). Every `$` in a wrapper is doubled, or compose would resolve it.
+  for svc in $metric_svcs; do
+    [ "$svc" = metrics ] && continue
+    [ "$(nets_of "$svc" | tr '\n' ',')" = "internal," ] || note "metrics: $svc is not on the internal overlay alone"
+    [ "$(yq -r ".services.\"$svc\".deploy.labels // [] | length" "$out")" = 0 ] || note "metrics: $svc carries deploy labels"
+    [ "$(yq -r ".services.\"$svc\".ports // [] | length" "$out")" = 0 ] || note "metrics: $svc publishes a port"
+    [ "$(yq -r ".services.\"$svc\".environment // {} | length" "$out")" = 0 ] || note "metrics: $svc has an environment: map"
+    # shellcheck disable=SC2016 # a literal $ in the pattern
+    if grep -E '(^|[^$])\$([^$]|$)' <<<"$(yq -r ".services.\"$svc\".command // [] | join(\" \")" "$out")" >/dev/null; then
+      note "metrics: $svc's command has a single \$, which compose would resolve"
+    fi
+  done
+  cfg="$(yq -r '.services.metrics.environment.COLLECTOR_CONFIG' "$out")"
+  [ "$(yq -r '.service.pipelines.metrics.processors[0]' <<<"$cfg")" = memory_limiter ] || note "metrics: memory_limiter is not first in the pipeline"
+  [ "$(yq -r '.processors.memory_limiter | .check_interval + " " + (.limit_mib | tostring) + " " + (.spike_limit_mib | tostring)' <<<"$cfg")" = "1s 200 50" ] \
+    || note "metrics: the memory_limiter is not 1s/200/50"
+  [ "$(yq -r '.exporters.prometheus.endpoint' <<<"$cfg")" = 0.0.0.0:8889 ] || note "metrics: the collector does not serve on 8889"
+  jobs="$(yq -r '.receivers.prometheus.config.scrape_configs[] | .job_name + "=" + (.static_configs[0].targets | join(","))' <<<"$cfg" | sort | tr '\n' ' ')"
+  if [ "$case" = embedded ]; then
+    [ "$jobs" = "elasticsearch=tasks.ci_elasticsearch-exporter:9114 kvrocks=tasks.ci_kvrocks-exporter:9121 mysql=tasks.ci_mysql-exporter:9104 nats=tasks.ci_nats-exporter:7777 " ] \
+      || note "metrics: scrape jobs are '$jobs'"
+    [ "$(yq -r '.service.pipelines.metrics.receivers | join(",")' <<<"$cfg")" = prometheus,otlp ] || note "metrics: the collector does not receive both scrapes and OTLP"
+    [ "$(yq -r '.services.rustfs.environment.RUSTFS_OBS_ENDPOINT' "$out")" = http://ci-metrics:4318 ] || note "metrics: RustFS does not push to the collector's alias"
+    mysql_cmd="$(yq -r '.services.mysql.command[0]' "$out")"
+    grep -F -- '--init-file=/tmp/ragflow-exporter.sql' <<<"$mysql_cmd" >/dev/null || note "metrics: MySQL runs no init file"
+    grep -F 'GRANT PROCESS, REPLICATION CLIENT ON *.* TO' <<<"$mysql_cmd" >/dev/null || note "metrics: the exporter user is not granted exactly PROCESS, REPLICATION CLIENT"
+    grep -qxF ragflow_mysql_exporter_password <<<"$(yq -r '.services.mysql.secrets[]' "$out")" || note "metrics: MySQL does not mount the exporter's secret"
+    [ "$(yq -r '.services["elasticsearch-exporter-user"].deploy.restart_policy.condition' "$out")" = on-failure ] \
+      || note "metrics: the Elasticsearch user one-shot does not restart on failure only"
+    for s in ragflow_mysql_exporter_password ragflow_es_exporter_password; do
+      [ "$(yq -r ".secrets.\"$s\".external // false" "$out")" = true ] || note "metrics: $s is not an external secret"
+    done
+  else
+    # extra-networks: the store is external, so no push and no RustFS settings.
+    [ "$(yq -r '.service.pipelines.metrics.receivers | join(",")' <<<"$cfg")" = prometheus ] || note "metrics: an OTLP receiver without an embedded RustFS"
+    [ "$(yq -r '.receivers | has("otlp")' <<<"$cfg")" = false ] || note "metrics: an OTLP receiver is configured without an embedded RustFS"
+  fi
+fi
+
+# 7. The refusals, rendered from this chart with SWARMCLI (test-charts.sh sets it). A guard that
 #    stopped firing would otherwise go unnoticed: no fixture renders the values it refuses.
 if [ "$case" = "default" ]; then
   chart="$(cd "$(dirname "$0")/.." && pwd)"
@@ -239,6 +313,11 @@ if [ "$case" = "default" ]; then
   refused "value must be one of 'embedded', 'external'" --set database.mode=postgres
   refused 'an external overlay is named "internal"' --set 'extraNetworks[0]=internal'
   refused 'an external overlay is named "internal"' --set database.mode=external --set database.network=internal
+  refused 'metrics.network ("traefik-public") is also one of' --set metrics.enabled=true --set metrics.network=traefik-public
+  refused 'metrics.network ("internal") is also one of' --set metrics.enabled=true --set metrics.network=internal
+  refused 'metrics.mysql.username ("ragflow") must differ' --set metrics.enabled=true --set metrics.mysql.username=ragflow
+  refused 'metrics.elasticsearch.username ("elastic") is a built-in' --set metrics.enabled=true --set metrics.elasticsearch.username=elastic
+  refused 'metrics.enabled has nothing to export' -f "$chart/ci/external-values.yaml" --set metrics.enabled=true
   rm -f "$errf"
 fi
 

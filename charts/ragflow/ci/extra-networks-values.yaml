@@ -1,5 +1,6 @@
 # Two extra overlays RAGFlow joins (an Ollama and a database to sync from), private hosts
-# allowed, sign-up on, the external S3 endpoint on AWS without an overlay, and extra env.
+# allowed, sign-up on, the external S3 endpoint on AWS without an overlay, extra env, and metrics
+# on with the store external: no OTLP receiver and no RustFS settings.
 extraNetworks:
   - ollama_ollama
   - sources-net
@@ -14,3 +15,5 @@ storage:
 extraEnv:
   MAX_CONTENT_LENGTH: 268435456
   RAGFLOW_LOG_LEVEL: debug
+metrics:
+  enabled: true

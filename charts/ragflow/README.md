@@ -294,9 +294,109 @@ many releases.
 
 ## Metrics
 
-RAGFlow serves no Prometheus metrics and pushes no OpenTelemetry metrics (only traces), so the
-chart has no `metrics.enabled`. For metrics on the backends, run them as their own charts in
-this repository (`mode: external`), each of which has its own exporter.
+RAGFlow serves no Prometheus metrics and pushes no OpenTelemetry metrics (only traces), so
+`metrics.enabled` covers the backends the chart embeds. An external backend is monitored where it
+runs: this repository's mariadb, elasticsearch, rustfs and redis charts each have metrics of their
+own.
+
+One [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/), `<release>_metrics`, is
+the only service on the `monitoring` overlay, with the deploy labels `prometheus.io/scrape=true` and
+`prometheus.io/port=8889`, where the [prometheus-stack](../prometheus-stack) chart scrapes by
+default, so Prometheus finds it with no scrape config. It scrapes an exporter per embedded backend
+over the stack's internal overlay and receives RustFS's own push there:
+
+| Backend | Exporter | Credential |
+|---------|----------|------------|
+| MySQL | [mysqld-exporter](https://github.com/prometheus/mysqld_exporter) | its own user, `PROCESS` and `REPLICATION CLIENT` only |
+| Elasticsearch | [elasticsearch-exporter](https://github.com/prometheus-community/elasticsearch_exporter) | its own user, with a role holding cluster `monitor` only |
+| kvrocks | [kvrocks-exporter](https://github.com/RocksLabs/kvrocks_exporter) | kvrocks' password: kvrocks has no ACL |
+| NATS | [prometheus-nats-exporter](https://github.com/nats-io/prometheus-nats-exporter) | none |
+| RustFS | RustFS itself, pushing OTLP | none |
+
+```bash
+openssl rand -hex 24 | tr -d '\n' | docker secret create ragflow_mysql_exporter_password -
+openssl rand -hex 24 | tr -d '\n' | docker secret create ragflow_es_exporter_password -
+swarmcli charts upgrade ragflow swarmcli-charts/ragflow -f ragflow-values.yaml --set metrics.enabled=true
+```
+
+Pass the values you installed with (`-f`, or every `--set` again), not `--reuse-values`: across a
+chart-version change that flag replaces the new version's defaults with the old release's values,
+so every `metrics.*` key renders as `<no value>`
+([swarmcli#687](https://github.com/Eldara-Tech/swarmcli/issues/687)).
+
+- **Turning metrics on or off restarts MySQL and RustFS once.** The embedded MySQL's root exists
+  only inside its container, so MySQL itself creates the exporter's user at every start, from an
+  init file; RustFS gets its push settings in its environment. Elasticsearch, kvrocks and NATS
+  keep running: a one-shot, `<release>_elasticsearch-exporter-user`, creates Elasticsearch's
+  exporter user through the security API.
+- **Only the collector joins `monitoring`.** mysqld-exporter's and elasticsearch-exporter's
+  `/probe` endpoints send their credentials to whatever host a caller names, and kvrocks-exporter
+  holds kvrocks' only credential, so every exporter stays on the stack's internal overlay. The
+  collector receives OTLP unauthenticated there, behind a `memory_limiter`.
+- **Rotating** an exporter password: create a secret under a new name and point
+  `metrics.mysql.secretName` or `metrics.elasticsearch.secretName` at it. The MySQL one restarts
+  MySQL, the Elasticsearch one runs the one-shot again.
+- **An Elasticsearch rebuilt from an empty volume** loses the exporter's user with everything else:
+  run the one-shot again, `docker service update --force <release>_elasticsearch-exporter-user`.
+  MySQL recreates its exporter user at every start by itself.
+- **`metrics.network` must differ from every other overlay of the chart**; the render refuses
+  otherwise.
+- **Turning metrics off leaves the collector and the exporters running**, because swarmcli deploys
+  without pruning: `docker service rm <release>_metrics <release>_mysql-exporter
+  <release>_elasticsearch-exporter <release>_elasticsearch-exporter-user <release>_kvrocks-exporter
+  <release>_nats-exporter`.
+- With **swarmcli-cd**, add the two exporter secrets to `allow.secrets` and `monitoring` to
+  `allow.networks`.
+
+### Alerts and a dashboard
+
+The chart ships both under [`monitoring/`](monitoring) for your Prometheus and Grafana, and deploys
+neither: scraping is automatic, but which rules and dashboards a monitoring stack loads is its
+operator's choice. With the prometheus-stack chart they go in through its own configuration:
+
+```bash
+base=https://raw.githubusercontent.com/Eldara-Tech/swarmcli-charts/main/charts/ragflow/monitoring
+curl -fsSL -O "$base/ragflow-rules.yml" -O "$base/ragflow-dashboard.json"
+v="$(swarmcli charts status mon | sed -n 's/^CHART: prometheus-stack-//p')"
+swarmcli charts upgrade mon swarmcli-charts/prometheus-stack --version "${v:?}" --reuse-values \
+  --set-file prometheus.extraRules.ragflow=./ragflow-rules.yml \
+  --set-file grafana.dashboards.ragflow=./ragflow-dashboard.json
+```
+
+`--version` keeps prometheus-stack at the version it runs, the only case in which `--reuse-values`
+is safe (Eldara-Tech/swarmcli#687).
+
+A release file and swarmcli-cd take values files only, not `--set-file`, so there both files go in
+as values files: each file's content, as it is, indented under its key as a block string. From the
+two files downloaded above:
+
+```bash
+mkdir -p monitoring/rules monitoring/dashboards
+{ printf 'prometheus:\n  extraRules:\n    ragflow: |\n'; sed 's/^./      &/' ragflow-rules.yml; } > monitoring/rules/ragflow.yaml
+{ printf 'grafana:\n  dashboards:\n    ragflow: |\n'; sed 's/^./      &/' ragflow-dashboard.json; } > monitoring/dashboards/ragflow.yaml
+```
+
+The dashboard stays JSON: converted to YAML it becomes a mapping, which the render refuses (`got
+object, want string`). prometheus-stack's README, *Keeping your setup in git*, shows where to list
+the two files.
+
+- **Alerts** (`ragflow-rules.yml`). Critical, while RAGFlow loses service, writes or data now:
+  `RAGFlowMySQLDown`, `RAGFlowElasticsearchUnreachable`, `RAGFlowElasticsearchClusterRed`,
+  `RAGFlowKvrocksDown`, `RAGFlowKvrocksDiskFull`, `RAGFlowNATSDown`, `RAGFlowNATSStreamFull` (a
+  full stream refuses the tasks RAGFlow queues), `RAGFlowRustFSNotReporting` and
+  `RAGFlowRustFSDriveOffline`. Warnings for what predicts one of those: `RAGFlowExporterDown`,
+  `RAGFlowMySQLConnectionsNearLimit`, `RAGFlowElasticsearchHeapTooHigh` (from
+  elasticsearch_exporter's example rules, Apache-2.0), `RAGFlowElasticsearchDiskSpaceLow`,
+  `RAGFlowKvrocksDiskSpaceLow`, `RAGFlowKvrocksBackgroundErrors`, `RAGFlowNATSStreamNearFull`,
+  `RAGFlowNATSStorageNearLimit`, `RAGFlowIngestionStalled` and `RAGFlowRustFSCapacityLow`.
+- **Dashboard** (`ragflow-dashboard.json`, uid `ragflow`): each backend's state, then MySQL
+  connections and statements, Elasticsearch heap and disk, kvrocks disk, clients and memory, NATS
+  stream fill, consumer backlog and JetStream store, RustFS capacity and requests. Pick a release
+  by its `stack`.
+
+The dashboard picks a release by the `stack` label prometheus-stack's discovery puts on every
+target, and the alerts carry it. Another Prometheus needs the same relabelling of
+`__meta_dockerswarm_service_label_com_docker_stack_namespace` to `stack`.
 
 ## Values
 
@@ -342,6 +442,12 @@ this repository (`mode: external`), each of which has its own exporter.
 | `nats.host` / `.port` | `""` / `4222` | External server (required in external mode) |
 | `nats.network` | `nats-net` | External server's overlay |
 | `nats.embedded.*` | see `values.yaml` | NATS image, `volumeName`, `volumePath` |
+| `metrics.enabled` | `false` | Collector and exporters for the embedded backends (see [Metrics](#metrics)) |
+| `metrics.network` | `monitoring` | Overlay the collector shares with Prometheus |
+| `metrics.collector.*` | see `values.yaml` | Collector image and memory limit |
+| `metrics.mysql.username` / `.secretName` | `exporter` / `ragflow_mysql_exporter_password` | MySQL exporter user |
+| `metrics.elasticsearch.username` / `.secretName` | `ragflow_exporter` / `ragflow_es_exporter_password` | Elasticsearch exporter user and role |
+| `metrics.<backend>.image` | see `values.yaml` | Exporter images (mysql, elasticsearch, kvrocks, nats) |
 | `extraNetworks` | `[]` | Extra external overlays RAGFlow joins |
 | `extraEnv` | `{}` | Extra environment for RAGFlow, merged last |
 | `resources.*` | `""` | RAGFlow's memory limit / reservation |
