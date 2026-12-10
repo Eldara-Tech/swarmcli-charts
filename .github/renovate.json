@@ -90,6 +90,19 @@
     },
 
     {
+      "description": "ragflow's embedded MySQL stays on the 8.4 LTS series: mysql also tags 9.x innovation releases and newer LTS series, and a series change is a data-directory upgrade for an existing volume, not a patch.",
+      "matchFileNames": ["charts/ragflow/**"],
+      "matchDepNames": ["mysql"],
+      "allowedVersions": "<8.5"
+    },
+    {
+      "description": "ragflow's embedded Elasticsearch stays on 8.x, the major its client library (go-elasticsearch v8) speaks; zammad and the elasticsearch chart track 9.x on their own.",
+      "matchFileNames": ["charts/ragflow/**"],
+      "matchDepNames": ["elasticsearch"],
+      "allowedVersions": "<9"
+    },
+
+    {
       "description": "Per-chart semantic commit scope, matching the repo's feat(redis):/fix(traefik): convention.",
       "matchFileNames": ["charts/gitlab/**"],
       "semanticCommitScope": "gitlab"
@@ -109,6 +122,7 @@
     { "matchFileNames": ["charts/postgres/**"], "semanticCommitScope": "postgres" },
     { "matchFileNames": ["charts/postgres-patroni/**"], "semanticCommitScope": "postgres-patroni" },
     { "matchFileNames": ["charts/prometheus-stack/**"], "semanticCommitScope": "prometheus-stack" },
+    { "matchFileNames": ["charts/ragflow/**"], "semanticCommitScope": "ragflow" },
     { "matchFileNames": ["charts/redis/**"], "semanticCommitScope": "redis" },
     { "matchFileNames": ["charts/renovate/**"], "semanticCommitScope": "renovate" },
     { "matchFileNames": ["charts/rustfs/**"], "semanticCommitScope": "rustfs" },

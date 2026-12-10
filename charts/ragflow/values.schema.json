@@ -1,0 +1,673 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "image": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "tag"
+      ]
+    },
+    "ingress": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tls": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "host",
+        "tls"
+      ]
+    },
+    "exposure": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "traefik",
+            "published",
+            "none"
+          ]
+        },
+        "network": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "mode",
+        "network"
+      ]
+    },
+    "traefik": {
+      "type": "object",
+      "properties": {
+        "certResolver": {
+          "type": "string"
+        },
+        "entrypoints": {
+          "type": "object",
+          "properties": {
+            "http": {
+              "type": "string"
+            },
+            "https": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "http",
+            "https"
+          ]
+        },
+        "routerName": {
+          "type": "string"
+        },
+        "constraintLabel": {
+          "type": "string"
+        },
+        "redirectMiddleware": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "certResolver",
+        "entrypoints",
+        "routerName",
+        "constraintLabel",
+        "redirectMiddleware"
+      ]
+    },
+    "publish": {
+      "type": "object",
+      "properties": {
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "ingress",
+            "host"
+          ]
+        }
+      },
+      "required": [
+        "port",
+        "mode"
+      ]
+    },
+    "admin": {
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "pattern": "^[^@\\s]+@[^@\\s]+$"
+        },
+        "passwordSecretName": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "email",
+        "passwordSecretName"
+      ]
+    },
+    "secretKey": {
+      "type": "object",
+      "properties": {
+        "secretName": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "secretName"
+      ]
+    },
+    "connectorKey": {
+      "type": "object",
+      "properties": {
+        "secretName": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "secretName"
+      ]
+    },
+    "registration": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled"
+      ]
+    },
+    "allowPrivateHosts": {
+      "type": "boolean"
+    },
+    "persistence": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "nodeLabel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "enabled",
+        "nodeLabel"
+      ]
+    },
+    "placement": {
+      "type": "object",
+      "properties": {
+        "constraints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "database": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "embedded",
+            "external"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1
+        },
+        "passwordSecretName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "network": {
+          "type": "string",
+          "minLength": 1
+        },
+        "embedded": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "repository",
+                "tag"
+              ]
+            },
+            "volumeName": {
+              "type": "string",
+              "minLength": 1
+            },
+            "volumePath": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "image",
+            "volumeName",
+            "volumePath"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "host",
+        "port",
+        "name",
+        "username",
+        "passwordSecretName",
+        "network",
+        "embedded"
+      ]
+    },
+    "elasticsearch": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "embedded",
+            "external"
+          ]
+        },
+        "url": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1
+        },
+        "passwordSecretName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "network": {
+          "type": "string",
+          "minLength": 1
+        },
+        "embedded": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "repository",
+                "tag"
+              ]
+            },
+            "volumeName": {
+              "type": "string",
+              "minLength": 1
+            },
+            "volumePath": {
+              "type": "string"
+            },
+            "javaOpts": {
+              "type": "string"
+            },
+            "resources": {
+              "type": "object",
+              "properties": {
+                "limits": {
+                  "type": "object",
+                  "properties": {
+                    "memory": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "reservations": {
+                  "type": "object",
+                  "properties": {
+                    "memory": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "required": [
+            "image",
+            "volumeName",
+            "volumePath",
+            "javaOpts",
+            "resources"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "url",
+        "username",
+        "passwordSecretName",
+        "network",
+        "embedded"
+      ]
+    },
+    "storage": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "embedded",
+            "external"
+          ]
+        },
+        "endpoint": {
+          "type": "string"
+        },
+        "secure": {
+          "type": "boolean"
+        },
+        "verify": {
+          "type": "boolean"
+        },
+        "bucket": {
+          "type": "string"
+        },
+        "prefixPath": {
+          "type": "string"
+        },
+        "accessKeySecretName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "secretKeySecretName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "network": {
+          "type": "string"
+        },
+        "embedded": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "repository",
+                "tag"
+              ]
+            },
+            "volumeName": {
+              "type": "string",
+              "minLength": 1
+            },
+            "volumePath": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "image",
+            "volumeName",
+            "volumePath"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "endpoint",
+        "secure",
+        "verify",
+        "bucket",
+        "prefixPath",
+        "accessKeySecretName",
+        "secretKeySecretName",
+        "network",
+        "embedded"
+      ]
+    },
+    "kvrocks": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "embedded",
+            "external"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "db": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "passwordSecretName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "network": {
+          "type": "string",
+          "minLength": 1
+        },
+        "embedded": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "repository",
+                "tag"
+              ]
+            },
+            "volumeName": {
+              "type": "string",
+              "minLength": 1
+            },
+            "volumePath": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "image",
+            "volumeName",
+            "volumePath"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "host",
+        "port",
+        "db",
+        "passwordSecretName",
+        "network",
+        "embedded"
+      ]
+    },
+    "nats": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "embedded",
+            "external"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "network": {
+          "type": "string",
+          "minLength": 1
+        },
+        "embedded": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "repository",
+                "tag"
+              ]
+            },
+            "volumeName": {
+              "type": "string",
+              "minLength": 1
+            },
+            "volumePath": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "image",
+            "volumeName",
+            "volumePath"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "host",
+        "port",
+        "network",
+        "embedded"
+      ]
+    },
+    "extraNetworks": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "extraEnv": {
+      "type": "object",
+      "additionalProperties": {
+        "type": [
+          "string",
+          "number",
+          "boolean"
+        ]
+      }
+    },
+    "resources": {
+      "type": "object",
+      "properties": {
+        "limits": {
+          "type": "object",
+          "properties": {
+            "memory": {
+              "type": "string"
+            }
+          }
+        },
+        "reservations": {
+          "type": "object",
+          "properties": {
+            "memory": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "healthcheck": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "interval": {
+          "type": "string"
+        },
+        "timeout": {
+          "type": "string"
+        },
+        "retries": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "startPeriod": {
+          "type": "string"
+        },
+        "monitor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "enabled",
+        "interval",
+        "timeout",
+        "retries",
+        "startPeriod",
+        "monitor"
+      ]
+    },
+    "labels": {
+      "type": "object"
+    }
+  }
+}

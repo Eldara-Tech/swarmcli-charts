@@ -1,0 +1,11 @@
+# Every backend embedded, published so ci/e2e-check.sh reaches the web app on the host, with
+# the Elasticsearch heap trimmed for a CI runner.
+exposure:
+  mode: published
+publish:
+  port: 18412
+persistence:
+  nodeLabel: ""
+elasticsearch:
+  embedded:
+    javaOpts: "-Xms512m -Xmx512m"

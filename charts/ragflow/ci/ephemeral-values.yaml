@@ -1,0 +1,3 @@
+# persistence off: no volumes, and no node pin on any backend.
+persistence:
+  enabled: false

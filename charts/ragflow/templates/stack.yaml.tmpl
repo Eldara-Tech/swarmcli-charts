@@ -1,0 +1,534 @@
+{{- /* RAGFlow on Docker Swarm. One RAGFlow service (ragflow_server behind the image's own nginx
+       on port 80) plus up to five backing services, each embedded here or external:
+       MySQL (database), Elasticsearch (elasticsearch), RustFS (storage), kvrocks (kvrocks) and
+       NATS (nats). Embedded backends sit on the stack's own `internal` overlay, which is not
+       attachable, so nothing outside this stack reaches them; each is pinned to the data node
+       while persistence is on.
+
+       CONNECTION SETTINGS. RAGFlow loads conf/service_conf.yaml with viper, prefix RAGFLOW and
+       AutomaticEnv, so RAGFLOW_<SECTION>_<KEY> overrides any key of it. The image's template
+       hardcodes every port (3306, 9200, 9000, 6379, 4222) and http to Elasticsearch, so the
+       chart sets every connection setting that way, and an external service may sit anywhere.
+
+       SECRETS. RAGFlow has no *_FILE convention, so the launch wrapper reads each mounted
+       /run/secrets/* file into its environment variable and then execs the image entrypoint.
+       `$$` is the compose escape for a literal `$`, so no plaintext lands in the compose file,
+       in `docker inspect` or in the `environment:` map. The variables bypass the YAML template
+       too, so a password may hold any character. */ -}}
+
+{{- $dbEmb := eq .Values.database.mode "embedded" }}
+{{- $esEmb := eq .Values.elasticsearch.mode "embedded" }}
+{{- $s3Emb := eq .Values.storage.mode "embedded" }}
+{{- $kvEmb := eq .Values.kvrocks.mode "embedded" }}
+{{- $natsEmb := eq .Values.nats.mode "embedded" }}
+{{- $anyEmb := or $dbEmb $esEmb $s3Emb $kvEmb $natsEmb }}
+
+{{- /* Named-volume names cannot contain '/': that is how you would try to smuggle a host path
+       into the named-volume slot, and docker compose otherwise emits a cryptic error. */ -}}
+{{- if .Values.persistence.enabled }}
+{{-   range $key, $on := dict "database" $dbEmb "elasticsearch" $esEmb "storage" $s3Emb "kvrocks" $kvEmb "nats" $natsEmb }}
+{{-     $e := (index $.Values $key).embedded }}
+{{-     if and $on (not $e.volumePath) (contains "/" $e.volumeName) }}
+{{-       fail (printf "%s.embedded.volumeName is a Docker named-volume name and cannot contain '/'. Use %s.embedded.volumePath for a host directory." $key $key) }}
+{{-     end }}
+{{-   end }}
+{{- end }}
+
+{{- /* External addresses. A port goes in its own value, because RAGFlow appends one. */ -}}
+{{- range $key, $on := dict "database" (not $dbEmb) "kvrocks" (not $kvEmb) "nats" (not $natsEmb) }}
+{{-   $host := (index $.Values $key).host }}
+{{-   if and $on (or (not $host) (contains ":" $host) (contains "/" $host)) }}
+{{-     fail (printf "%s.host (%q) must be the external server's host name, without a scheme or port (%s.port carries the port), while %s.mode is external" $key $host $key $key) }}
+{{-   end }}
+{{- end }}
+{{- if not $esEmb }}
+{{-   $u := urlParse .Values.elasticsearch.url }}
+{{-   if not (and (has $u.scheme (list "http" "https")) $u.host (has $u.path (list "" "/"))) }}
+{{-     fail (printf "elasticsearch.url (%q) must be http://host:port or https://host:port: RAGFlow sends every request to it as given" .Values.elasticsearch.url) }}
+{{-   end }}
+{{- end }}
+{{- if and (not $s3Emb) (not (regexMatch "^[^:/\\s]+:[0-9]+$" .Values.storage.endpoint)) }}
+{{-   fail (printf "storage.endpoint (%q) must be host:port with no scheme (storage.secure selects https), e.g. rustfs-rustfs:9000 or s3.eu-central-1.amazonaws.com:443" .Values.storage.endpoint) }}
+{{- end }}
+
+{{- $mode := .Values.exposure.mode }}
+{{- $proxied := or (eq $mode "traefik") (eq $mode "none") }}
+{{- $router := .Values.traefik.routerName | default .Release.Name }}
+
+{{- /* Resolved addresses. An embedded backend is always reachable in-stack by its service name,
+       so the external values are ignored in embedded mode. */ -}}
+{{- $dbHost := ternary "mysql" .Values.database.host $dbEmb }}
+{{- $dbPort := ternary 3306 (.Values.database.port | int) $dbEmb }}
+{{- $esUrl := ternary "http://elasticsearch:9200" .Values.elasticsearch.url $esEmb }}
+{{- $esUser := ternary "elastic" .Values.elasticsearch.username $esEmb }}
+{{- $s3Endpoint := ternary "rustfs:9000" .Values.storage.endpoint $s3Emb }}
+{{- $s3Secure := and (not $s3Emb) .Values.storage.secure }}
+{{- $kvAddr := ternary "kvrocks:6379" (printf "%s:%d" .Values.kvrocks.host (.Values.kvrocks.port | int)) $kvEmb }}
+{{- $natsHost := ternary "nats" .Values.nats.host $natsEmb }}
+{{- $natsPort := ternary 4222 (.Values.nats.port | int) $natsEmb }}
+
+{{- /* RAGFlow's networks: the internal overlay while anything is embedded, the edge overlay in
+       proxied modes, every external backend's overlay and every extraNetworks entry. */ -}}
+{{- $networks := list }}
+{{- if $anyEmb }}{{ $networks = append $networks "internal" }}{{ end }}
+{{- if $proxied }}{{ $networks = append $networks .Values.exposure.network }}{{ end }}
+{{- if not $dbEmb }}{{ $networks = append $networks .Values.database.network }}{{ end }}
+{{- if not $esEmb }}{{ $networks = append $networks .Values.elasticsearch.network }}{{ end }}
+{{- if and (not $s3Emb) .Values.storage.network }}{{ $networks = append $networks .Values.storage.network }}{{ end }}
+{{- if not $kvEmb }}{{ $networks = append $networks .Values.kvrocks.network }}{{ end }}
+{{- if not $natsEmb }}{{ $networks = append $networks .Values.nats.network }}{{ end }}
+{{- range .Values.extraNetworks }}{{ $networks = append $networks . }}{{ end }}
+{{- $networks = $networks | uniq }}
+
+{{- /* Every credential RAGFlow reads, as variable => secret. The embedded backends mount the
+       same secrets, so both sides agree by construction. */ -}}
+{{- $creds := list
+      (list "DEFAULT_SUPERUSER_PASSWORD" .Values.admin.passwordSecretName)
+      (list "RAGFLOW_SECRET_KEY" .Values.secretKey.secretName)
+      (list "RAGFLOW_CONNECTOR_KEY" .Values.connectorKey.secretName)
+      (list "RAGFLOW_MYSQL_PASSWORD" .Values.database.passwordSecretName)
+      (list "RAGFLOW_ES_PASSWORD" .Values.elasticsearch.passwordSecretName)
+      (list "RAGFLOW_MINIO_USER" .Values.storage.accessKeySecretName)
+      (list "RAGFLOW_MINIO_PASSWORD" .Values.storage.secretKeySecretName)
+      (list "RAGFLOW_KVROCKS_PASSWORD" .Values.kvrocks.passwordSecretName) }}
+{{- $secrets := list }}
+{{- range $creds }}{{ $secrets = append $secrets (index . 1) }}{{ end }}
+{{- $secrets = $secrets | uniq }}
+
+{{- /* Launch wrapper: refuse a missing or empty secret file, export each credential, exec the
+       image entrypoint (which starts nginx and then execs ragflow_server as PID 1). */ -}}
+{{- $startup := list "set -e" }}
+{{- $files := list }}
+{{- range $secrets }}{{ $files = append $files (printf "/run/secrets/%s" .) }}{{ end }}
+{{- $startup = append $startup (printf "for f in %s; do [ -s \"$$f\" ] || { echo \"$$f is missing or empty - refusing to start\" >&2; exit 1; }; done" (join " " $files)) }}
+{{- range $creds }}
+{{-   $startup = append $startup (printf "export %s=\"$$(cat /run/secrets/%s)\"" (index . 0) (index . 1)) }}
+{{- end }}
+{{- $startup = append $startup "exec ./entrypoint.sh" }}
+
+{{- /* Environment as a dict so extraEnv OVERRIDES a chart-managed key instead of emitting a
+       duplicate mapping key. Non-secret only: `environment:` shows up in `docker inspect`. */ -}}
+{{- $env := dict
+      "DB_TYPE" "mysql"
+      "DOC_ENGINE" "elasticsearch"
+      "RAGFLOW_MYSQL_HOST" $dbHost
+      "RAGFLOW_MYSQL_PORT" $dbPort
+      "RAGFLOW_MYSQL_NAME" .Values.database.name
+      "RAGFLOW_MYSQL_USER" .Values.database.username
+      "RAGFLOW_ES_HOSTS" $esUrl
+      "RAGFLOW_ES_USERNAME" $esUser
+      "RAGFLOW_MINIO_HOST" $s3Endpoint
+      "RAGFLOW_MINIO_SECURE" (ternary "true" "false" $s3Secure)
+      "RAGFLOW_MINIO_VERIFY" (ternary "true" "false" .Values.storage.verify)
+      "RAGFLOW_KVROCKS_HOST" $kvAddr
+      "RAGFLOW_KVROCKS_DB" (.Values.kvrocks.db | int)
+      "RAGFLOW_NATS_HOST" $natsHost
+      "RAGFLOW_NATS_PORT" $natsPort
+      "DEFAULT_SUPERUSER_EMAIL" .Values.admin.email
+      "ENABLE_REGISTER" (ternary "1" "0" .Values.registration.enabled)
+}}
+{{- if not $s3Emb }}
+{{-   with .Values.storage.bucket }}{{ $env = mergeOverwrite $env (dict "RAGFLOW_MINIO_BUCKET" .) }}{{ end }}
+{{-   with .Values.storage.prefixPath }}{{ $env = mergeOverwrite $env (dict "RAGFLOW_MINIO_PREFIX_PATH" .) }}{{ end }}
+{{- end }}
+{{- if .Values.allowPrivateHosts }}
+{{-   $env = mergeOverwrite $env (dict "ALLOW_ANY_HOST" "1") }}
+{{- end }}
+{{- $env = mergeOverwrite $env .Values.extraEnv }}
+
+{{- /* Placement. The data pin travels with persistence (dropped with the volumes, so an
+       ephemeral task never strands Pending on a missing label) and goes only on the embedded
+       backends; placement.constraints applies everywhere. */ -}}
+{{- $constraints := .Values.placement.constraints }}
+{{- $dataConstraints := list }}
+{{- if and .Values.persistence.enabled .Values.persistence.nodeLabel }}
+{{-   $dataConstraints = append $dataConstraints (printf "node.labels.%s == true" .Values.persistence.nodeLabel) }}
+{{- end }}
+{{- range $constraints }}{{ $dataConstraints = append $dataConstraints . }}{{ end }}
+version: "3.9"
+
+services:
+  ragflow:
+    image: {{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
+    networks:
+{{- range $networks }}
+      - {{ . }}
+{{- end }}
+{{- if eq $mode "published" }}
+    ports:
+      - target: 80
+        published: {{ .Values.publish.port }}
+        protocol: tcp
+        mode: {{ .Values.publish.mode }}
+{{- end }}
+    secrets:
+{{- range $secrets }}
+      - {{ . }}
+{{- end }}
+    environment:
+{{- range $key, $val := $env }}
+      {{ $key }}: {{ $val | toString | quote }}
+{{- end }}
+    entrypoint:
+      - /bin/bash
+      - -c
+    command:
+      - |-
+{{ join "\n" $startup | indent 8 }}
+{{- if .Values.healthcheck.enabled }}
+    {{- /* /api/v1/system/ping through nginx answers "pong" once the API server listens, which
+           it does only after every backend connected and the migrations ran. Not /healthz: it
+           fails whenever any backend is briefly unreachable, and Swarm would kill the task for
+           it. */}}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1/api/v1/system/ping"]
+      interval: {{ .Values.healthcheck.interval }}
+      timeout: {{ .Values.healthcheck.timeout }}
+      retries: {{ .Values.healthcheck.retries }}
+      start_period: {{ .Values.healthcheck.startPeriod }}
+{{- end }}
+    deploy:
+      replicas: 1
+      {{- /* stop-first: RAGFlow migrates the database at start, and an older task must not keep
+             running against a schema a newer one has moved (upstream upgrades with one instance). */}}
+      update_config:
+        order: stop-first
+{{- if .Values.healthcheck.enabled }}
+        monitor: {{ .Values.healthcheck.monitor }}
+{{- end }}
+{{- if $constraints }}
+      placement:
+        constraints:
+{{- range $constraints }}
+          - {{ . }}
+{{- end }}
+{{- end }}
+{{- if or .Values.resources.limits.memory .Values.resources.reservations.memory }}
+      resources:
+{{- with .Values.resources.limits.memory }}
+        limits:
+          memory: {{ . | quote }}
+{{- end }}
+{{- with .Values.resources.reservations.memory }}
+        reservations:
+          memory: {{ . | quote }}
+{{- end }}
+{{- end }}
+      restart_policy:
+        condition: any
+{{- if or (eq $mode "traefik") .Values.labels }}
+      labels:
+{{- if eq $mode "traefik" }}
+        - "traefik.enable=true"
+        - "traefik.swarm.network={{ .Values.exposure.network }}"
+        - "traefik.constraint-label={{ .Values.traefik.constraintLabel }}"
+        - "traefik.http.routers.{{ $router }}-http.rule=Host(`{{ .Values.ingress.host }}`)"
+        - "traefik.http.routers.{{ $router }}-http.entrypoints={{ .Values.traefik.entrypoints.http }}"
+{{- if .Values.ingress.tls }}
+        - "traefik.http.routers.{{ $router }}-http.middlewares={{ .Values.traefik.redirectMiddleware }}"
+        - "traefik.http.routers.{{ $router }}-https.rule=Host(`{{ .Values.ingress.host }}`)"
+        - "traefik.http.routers.{{ $router }}-https.entrypoints={{ .Values.traefik.entrypoints.https }}"
+        - "traefik.http.routers.{{ $router }}-https.tls=true"
+        - "traefik.http.routers.{{ $router }}-https.tls.certresolver={{ .Values.traefik.certResolver }}"
+{{- end }}
+        - "traefik.http.services.{{ $router }}.loadbalancer.server.port=80"
+{{- end }}
+{{- range $key, $val := .Values.labels }}
+        - "{{ $key }}={{ $val }}"
+{{- end }}
+{{- end }}
+
+{{- if $dbEmb }}
+
+  {{- /* MySQL (database.mode: embedded). The image creates the database and the account from
+         MYSQL_DATABASE / MYSQL_USER / MYSQL_PASSWORD_FILE on its first start; the server's
+         utf8mb4_unicode_ci default is what that database is created with. root shares the
+         account's secret and exists only as root@localhost, for `docker exec`. RAGFlow pools
+         up to 900 connections, above MySQL's default limit of 151. mysqladmin ping exits 0 on
+         "Access denied" too, so it needs no credentials, and TCP stays closed while the image's
+         first-start initialisation runs on the socket only. */}}
+  mysql:
+    image: {{ .Values.database.embedded.image.repository }}:{{ .Values.database.embedded.image.tag }}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --max-connections=1000
+    environment:
+      MYSQL_DATABASE: {{ .Values.database.name | quote }}
+      MYSQL_USER: {{ .Values.database.username | quote }}
+      MYSQL_PASSWORD_FILE: /run/secrets/{{ .Values.database.passwordSecretName }}
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/{{ .Values.database.passwordSecretName }}
+      MYSQL_ROOT_HOST: localhost
+    secrets:
+      - {{ .Values.database.passwordSecretName }}
+    networks:
+      - internal
+{{- if .Values.persistence.enabled }}
+    volumes:
+      - {{ .Values.database.embedded.volumePath | default .Values.database.embedded.volumeName }}:/var/lib/mysql
+{{- end }}
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    stop_grace_period: 60s
+    deploy:
+      replicas: 1
+      update_config:
+        monitor: 3m
+{{- if $dataConstraints }}
+      placement:
+        constraints:
+{{- range $dataConstraints }}
+          - {{ . }}
+{{- end }}
+{{- end }}
+      restart_policy:
+        condition: any
+{{- end }}
+
+{{- if $esEmb }}
+
+  {{- /* Single-node Elasticsearch (elasticsearch.mode: embedded), security on: the `elastic`
+         password comes from the secret RAGFlow reads, through the image's ELASTIC_PASSWORD_FILE.
+         Plain HTTP on the internal overlay. discovery.type=single-node skips the bootstrap
+         checks, so no host sysctl is needed to start (README § Elasticsearch). Healthy once its
+         REST API answers at all, a 401 included. */}}
+  elasticsearch:
+    image: {{ .Values.elasticsearch.embedded.image.repository }}:{{ .Values.elasticsearch.embedded.image.tag }}
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"
+      xpack.security.transport.ssl.enabled: "false"
+      ELASTIC_PASSWORD_FILE: /run/secrets/{{ .Values.elasticsearch.passwordSecretName }}
+      ES_JAVA_OPTS: {{ .Values.elasticsearch.embedded.javaOpts | quote }}
+    secrets:
+      - {{ .Values.elasticsearch.passwordSecretName }}
+    networks:
+      - internal
+{{- if .Values.persistence.enabled }}
+    volumes:
+      - {{ .Values.elasticsearch.embedded.volumePath | default .Values.elasticsearch.embedded.volumeName }}:/usr/share/elasticsearch/data
+{{- end }}
+    healthcheck:
+      test: ["CMD", "curl", "-s", "-o", "/dev/null", "http://127.0.0.1:9200/"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 120s
+    stop_grace_period: 60s
+    deploy:
+      replicas: 1
+      update_config:
+        monitor: 5m
+{{- if $dataConstraints }}
+      placement:
+        constraints:
+{{- range $dataConstraints }}
+          - {{ . }}
+{{- end }}
+{{- end }}
+{{- with .Values.elasticsearch.embedded.resources }}
+{{- if or .limits.memory .reservations.memory }}
+      resources:
+{{- with .limits.memory }}
+        limits:
+          memory: {{ . | quote }}
+{{- end }}
+{{- with .reservations.memory }}
+        reservations:
+          memory: {{ . | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+      restart_policy:
+        condition: any
+{{- end }}
+
+{{- if $s3Emb }}
+
+  {{- /* RustFS (storage.mode: embedded), one drive, root keys from the two secrets RAGFlow
+         signs with, read through RUSTFS_*_FILE. The wrapper refuses a key file that is empty,
+         holds more than one word, or is the public default `rustfsadmin`, which RustFS itself
+         only warns about. RAGFlow creates a bucket per dataset itself. */}}
+  rustfs:
+    image: {{ .Values.storage.embedded.image.repository }}:{{ .Values.storage.embedded.image.tag }}
+    entrypoint:
+      - /bin/sh
+      - -c
+    command:
+      - >-
+        set -eu;
+        for f in "$$RUSTFS_ACCESS_KEY_FILE" "$$RUSTFS_SECRET_KEY_FILE"; do
+        w="$$(wc -w 2>/dev/null < "$$f" | tr -d ' ' || true)";
+        if [ "$${w:-0}" != 1 ]; then echo "$$f is missing or empty, or the key has whitespace inside it - refusing to start" >&2; exit 1; fi;
+        if [ "$$(LC_ALL=C tr -cd '[:alnum:]' < "$$f")" = rustfsadmin ]; then echo "$$f holds the public default rustfsadmin - refusing to start" >&2; exit 1; fi;
+        done;
+        exec /entrypoint.sh rustfs
+    environment:
+      RUSTFS_ACCESS_KEY_FILE: /run/secrets/{{ .Values.storage.accessKeySecretName }}
+      RUSTFS_SECRET_KEY_FILE: /run/secrets/{{ .Values.storage.secretKeySecretName }}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "false"
+      # The server log goes to stdout (docker service logs), not a file in the container.
+      RUSTFS_OBS_LOG_DIRECTORY: ""
+      # The image is pinned and Renovate moves the pin; no call home for updates.
+      RUSTFS_CHECK_UPDATE: "false"
+    secrets:
+      - {{ .Values.storage.accessKeySecretName }}
+      - {{ .Values.storage.secretKeySecretName }}
+    networks:
+      - internal
+{{- if .Values.persistence.enabled }}
+    volumes:
+      - {{ .Values.storage.embedded.volumePath | default .Values.storage.embedded.volumeName }}:/data
+{{- end }}
+    # 503 until storage and IAM are up, 200 after.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9000/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 30s
+    stop_grace_period: 30s
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    deploy:
+      replicas: 1
+      update_config:
+        monitor: 2m
+{{- if $dataConstraints }}
+      placement:
+        constraints:
+{{- range $dataConstraints }}
+          - {{ . }}
+{{- end }}
+{{- end }}
+      restart_policy:
+        condition: any
+{{- end }}
+
+{{- if $kvEmb }}
+
+  {{- /* kvrocks (kvrocks.mode: embedded), as the image's own user (uid 999). It has no
+         password-from-file setting and refuses requirepass as a flag, so the wrapper writes a
+         config with it to /tmp (mode 600), outside the data volume, and starts from that. */}}
+  kvrocks:
+    image: {{ .Values.kvrocks.embedded.image.repository }}:{{ .Values.kvrocks.embedded.image.tag }}
+    entrypoint:
+      - /bin/sh
+      - -c
+    command:
+      - >-
+        set -eu;
+        f=/run/secrets/{{ .Values.kvrocks.passwordSecretName }};
+        p="$$(cat "$$f" 2>/dev/null || true)";
+        case "$$p" in ''|*[[:space:]]*) echo "$$f is missing or empty, or the password has whitespace inside it - refusing to start" >&2; exit 1;; esac;
+        umask 077;
+        printf 'bind 0.0.0.0\nport 6379\ndir /var/lib/kvrocks\nrequirepass %s\n' "$$p" > /tmp/kvrocks.conf;
+        exec kvrocks -c /tmp/kvrocks.conf --pidfile /var/run/kvrocks/kvrocks.pid
+    secrets:
+      - {{ .Values.kvrocks.passwordSecretName }}
+    networks:
+      - internal
+{{- if .Values.persistence.enabled }}
+    volumes:
+      - {{ .Values.kvrocks.embedded.volumePath | default .Values.kvrocks.embedded.volumeName }}:/var/lib/kvrocks
+{{- end }}
+    # Replaces the image's own check, which probes port 6666.
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/secrets/{{ .Values.kvrocks.passwordSecretName }})\" redis-cli -p 6379 ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    stop_grace_period: 60s
+    deploy:
+      replicas: 1
+      update_config:
+        monitor: 2m
+{{- if $dataConstraints }}
+      placement:
+        constraints:
+{{- range $dataConstraints }}
+          - {{ . }}
+{{- end }}
+{{- end }}
+      restart_policy:
+        condition: any
+{{- end }}
+
+{{- if $natsEmb }}
+
+  {{- /* NATS with JetStream (nats.mode: embedded), its store on /data. No credentials: RAGFlow
+         has no setting for them, and the internal overlay is reachable from this stack only.
+         /healthz on the monitoring port also checks JetStream. */}}
+  nats:
+    image: {{ .Values.nats.embedded.image.repository }}:{{ .Values.nats.embedded.image.tag }}
+    command: ["nats-server", "-js", "-sd", "/data", "-m", "8222"]
+    networks:
+      - internal
+{{- if .Values.persistence.enabled }}
+    volumes:
+      - {{ .Values.nats.embedded.volumePath | default .Values.nats.embedded.volumeName }}:/data
+{{- end }}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    deploy:
+      replicas: 1
+      update_config:
+        monitor: 2m
+{{- if $dataConstraints }}
+      placement:
+        constraints:
+{{- range $dataConstraints }}
+          - {{ . }}
+{{- end }}
+{{- end }}
+      restart_policy:
+        condition: any
+{{- end }}
+
+{{- /* Volumes: each embedded backend's, only when it is a MANAGED named volume (host-path
+       mounts declare none). */ -}}
+{{- $namedVols := list }}
+{{- if .Values.persistence.enabled }}
+{{-   range $key, $on := dict "database" $dbEmb "elasticsearch" $esEmb "storage" $s3Emb "kvrocks" $kvEmb "nats" $natsEmb }}
+{{-     $e := (index $.Values $key).embedded }}
+{{-     if and $on (not $e.volumePath) }}{{ $namedVols = append $namedVols $e.volumeName }}{{ end }}
+{{-   end }}
+{{- end }}
+{{- if $namedVols }}
+
+volumes:
+{{- range $namedVols }}
+  {{ . }}: {}
+{{- end }}
+{{- end }}
+
+secrets:
+{{- range $secrets }}
+  {{ . }}:
+    external: true
+{{- end }}
+
+networks:
+{{- range $networks }}
+{{-   if ne . "internal" }}
+  {{ . }}:
+    external: true
+{{-   end }}
+{{- end }}
+{{- if $anyEmb }}
+  internal:
+    driver: overlay
+{{- end }}

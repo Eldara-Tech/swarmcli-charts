@@ -1,0 +1,69 @@
+# External resources this chart needs. Authoritative: every external network/secret the
+# rendered stack references must be listed here (swarmcli pre-flights it; CI enforces it via
+# scripts/requirements-check.sh). swarmcli renders this file with the release's values, so the
+# templated names track any override.
+#
+# Plain YAML with substitution only. Every entry is declared unconditionally: one a given
+# configuration does not use (an external backend's overlay while that backend is embedded) is
+# never referenced by the manifest, and an unreferenced declaration is inert. The stack's own
+# internal overlay is not external, so it is not here. extraNetworks is a user-supplied list and
+# needs a range, and storage.network, which may be empty, a `with`. swarmcli before v1.13.0
+# parses this file as raw YAML (Eldara-Tech/swarmcli#457), so both ride in comments, as in
+# charts/open-webui: the raw file parses, and the rendered one keeps them as blank comments.
+networks:
+  - name: "{{ .Values.exposure.network }}"
+    driver: overlay
+    attachable: true
+    autoCreate: false
+    description: "Ingress overlay for the traefik/none exposure modes; provided by the edge proxy stack/operator"
+  - name: "{{ .Values.database.network }}"
+    driver: overlay
+    attachable: true
+    autoCreate: false
+    description: "database.mode=external only - overlay the MySQL/MariaDB server is reachable on, e.g. the mariadb chart's network.name"
+  - name: "{{ .Values.elasticsearch.network }}"
+    driver: overlay
+    attachable: true
+    autoCreate: false
+    description: "elasticsearch.mode=external only - overlay the Elasticsearch cluster is reachable on, e.g. the elasticsearch chart's network.name"
+  # {{ with .Values.storage.network }}
+  - name: "{{ . }}"
+    driver: overlay
+    attachable: true
+    autoCreate: false
+    description: "storage.mode=external only - overlay the S3 endpoint is reachable on, e.g. the rustfs chart's network.name. Optional (\"\" for AWS S3), so declared only when set: a nameless entry fails every install's pre-flight"
+  # {{ end }}
+  - name: "{{ .Values.kvrocks.network }}"
+    driver: overlay
+    attachable: true
+    autoCreate: false
+    description: "kvrocks.mode=external only - overlay the kvrocks/Redis server is reachable on, e.g. the redis chart's network.name"
+  - name: "{{ .Values.nats.network }}"
+    driver: overlay
+    attachable: true
+    autoCreate: false
+    description: "nats.mode=external only - overlay the NATS server is reachable on"
+  # {{ range .Values.extraNetworks }}
+  - name: "{{ . }}"
+    driver: overlay
+    attachable: true
+    autoCreate: false
+    description: "extraNetworks entry - an existing overlay RAGFlow joins to reach a service on it; never created here"
+  # {{ end }}
+secrets:
+  - name: "{{ .Values.admin.passwordSecretName }}"
+    description: "Password of the superuser RAGFlow creates on its first start (admin.email). Pre-create: printf '%s' '<password>' | docker secret create ragflow_admin_password -"
+  - name: "{{ .Values.secretKey.secretName }}"
+    description: "RAGFLOW_SECRET_KEY, which signs every session. Pre-create: openssl rand -hex 32 | tr -d '\\n' | docker secret create ragflow_secret_key -"
+  - name: "{{ .Values.connectorKey.secretName }}"
+    description: "RAGFLOW_CONNECTOR_KEY, 32 bytes base64, encrypting data-source credentials. Pre-create: openssl rand -base64 32 | tr -d '\\n' | docker secret create ragflow_connector_key -"
+  - name: "{{ .Values.database.passwordSecretName }}"
+    description: "Password of database.username (embedded: also MySQL's root@localhost)"
+  - name: "{{ .Values.elasticsearch.passwordSecretName }}"
+    description: "Password of elasticsearch.username (embedded: the elastic user's)"
+  - name: "{{ .Values.storage.accessKeySecretName }}"
+    description: "S3 access key (embedded: RustFS's root access key; one word, not rustfsadmin)"
+  - name: "{{ .Values.storage.secretKeySecretName }}"
+    description: "S3 secret key (embedded: RustFS's root secret key; one word, not rustfsadmin)"
+  - name: "{{ .Values.kvrocks.passwordSecretName }}"
+    description: "kvrocks/Redis password (embedded: the password kvrocks starts with; no whitespace)"

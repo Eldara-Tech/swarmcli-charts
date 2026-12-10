@@ -1,0 +1,16 @@
+# Two extra overlays RAGFlow joins (an Ollama and a database to sync from), private hosts
+# allowed, sign-up on, the external S3 endpoint on AWS without an overlay, and extra env.
+extraNetworks:
+  - ollama_ollama
+  - sources-net
+allowPrivateHosts: true
+registration:
+  enabled: true
+storage:
+  mode: external
+  endpoint: s3.eu-central-1.amazonaws.com:443
+  secure: true
+  network: ""
+extraEnv:
+  MAX_CONTENT_LENGTH: 268435456
+  LOG_LEVELS: ragflow=DEBUG

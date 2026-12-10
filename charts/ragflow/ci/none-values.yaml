@@ -1,0 +1,3 @@
+# exposure none: on exposure.network for an operator's own proxy, no labels, no port.
+exposure:
+  mode: none
