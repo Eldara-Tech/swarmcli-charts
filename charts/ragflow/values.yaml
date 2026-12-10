@@ -121,7 +121,7 @@ placement:
 #   mode        embedded (default) => this stack runs MySQL, persistent on the data node.
 #               external => a MySQL-protocol server on database.network (MySQL 8.x, or MariaDB,
 #               such as the mariadb chart's <release>_mariadb on mariadb-net).
-#   host/port   external only; the embedded MySQL is always `mysql:3306`.
+#   host/port   external only; RAGFlow dials the embedded MySQL at `<release>-mysql:3306`.
 #   name        the database. External: it must exist, with the utf8mb4 character set (the
 #               default of MySQL 8 and MariaDB 11.6+); RAGFlow creates its tables.
 #   username    an account with every privilege on that database (RAGFlow runs its own
@@ -202,7 +202,7 @@ elasticsearch:
 #   prefixPath  external only: key prefix inside the bucket(s), e.g. to share one bucket with
 #               other applications.
 #   accessKeySecretName / secretKeySecretName  EXTERNAL secrets with the S3 key pair. Embedded:
-#               RustFS's root keys (one word each, never the public default `rustfsadmin`).
+#               RustFS's root keys (no whitespace, never the public default `rustfsadmin`).
 #               Pre-create:
 #                 openssl rand -hex 16 | tr -d '\n' | docker secret create ragflow_s3_access_key -
 #                 openssl rand -hex 32 | tr -d '\n' | docker secret create ragflow_s3_secret_key -
@@ -233,7 +233,7 @@ storage:
 #               nothing is evicted), persistent on the data node. external => kvrocks or Redis
 #               on kvrocks.network, e.g. the redis chart's <release>_redis on redis-net, which
 #               persists with AOF. No TLS, no ACL user name: RAGFlow sends AUTH <password> only.
-#   host/port   external only; the embedded kvrocks is always `kvrocks:6379`.
+#   host/port   external only; RAGFlow dials the embedded kvrocks at `<release>-kvrocks:6379`.
 #   db          the database number RAGFlow selects.
 #   passwordSecretName  EXTERNAL secret with the password (required: RAGFlow always
 #               authenticates). Embedded: the password kvrocks is started with, which may not
@@ -260,7 +260,7 @@ kvrocks:
 # The message queue the ingestion workers consume, on NATS JetStream.
 #   mode        embedded (default) => this stack runs NATS with JetStream, persistent on the data
 #               node. external => a NATS server with JetStream enabled on nats.network.
-#   host/port   external only; the embedded server is always `nats:4222`. RAGFlow connects
+#   host/port   external only; RAGFlow dials the embedded server at `<release>-nats:4222`. It connects
 #               WITHOUT credentials: it has no setting for them, so an external server must let
 #               an anonymous client use JetStream.
 #   network     EXTERNAL overlay the server is reachable on (external only).

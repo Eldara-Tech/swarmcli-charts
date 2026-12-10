@@ -174,9 +174,9 @@ for svc in mysql elasticsearch rustfs kvrocks nats; do
       grep -q '^/srv/ragflow/' <<<"$vols" || note "bind-mount: $svc does not mount its host path"
       grep -qxF "$pin" <<<"$cons" || note "bind-mount: $svc is not pinned to the data node"
       ;;
-    embedded)
-      grep -q '^ragflow-' <<<"$vols" || note "embedded: $svc has no named volume"
-      [ -z "$cons" ] || note "embedded: nodeLabel \"\" must render no pin on $svc"
+    none)
+      grep -q '^ragflow-' <<<"$vols" || note "none: $svc has no named volume"
+      [ -z "$cons" ] || note "none: nodeLabel \"\" must render no pin on $svc"
       ;;
     *)
       grep -q '^ragflow-' <<<"$vols" || note "$svc has no named volume"
@@ -237,6 +237,8 @@ if [ "$case" = "default" ]; then
   refused 'elasticsearch.url ("elasticsearch:9200") must be' --set elasticsearch.mode=external --set elasticsearch.url=elasticsearch:9200
   refused 'storage.endpoint ("http://s3:9000") must be' --set storage.mode=external --set storage.endpoint=http://s3:9000
   refused "value must be one of 'embedded', 'external'" --set database.mode=postgres
+  refused 'an external overlay is named "internal"' --set 'extraNetworks[0]=internal'
+  refused 'an external overlay is named "internal"' --set database.mode=external --set database.network=internal
   rm -f "$errf"
 fi
 

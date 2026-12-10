@@ -24,7 +24,8 @@ set -euo pipefail
 
 case="$3"
 ADMIN_PW='rf-e2e-Admin!pw'           # == ci/e2e-check.sh
-DBPW='rf"e2e$db-pw'                  # == ci/e2e-check.sh
+# shellcheck disable=SC2016 # a literal $, on purpose
+DBPW='rf"e2e$db-pw'
 ESPW='rf-e2e-es-pw'
 S3_KEY=ragflowe2e                    # == ci/e2e-check.sh
 S3_SECRET=ragflowe2esecret0123456789 # == ci/e2e-check.sh

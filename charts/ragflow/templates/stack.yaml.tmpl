@@ -18,8 +18,9 @@
        SECRETS. RAGFlow has no *_FILE convention, so the launch wrapper reads each mounted
        /run/secrets/* file into its environment variable and then execs the image entrypoint.
        `$$` is the compose escape for a literal `$`, so no plaintext lands in the compose file,
-       in `docker inspect` or in the `environment:` map. The variables bypass the YAML template
-       too, so a password may hold any character. */ -}}
+       in `docker inspect` or in the `environment:` map. The variables bypass RAGFlow's YAML
+       template too, so RAGFlow takes a password with any character; the embedded MySQL, RustFS
+       and kvrocks each refuse the characters their own images mishandle. */ -}}
 
 {{- $dbEmb := eq .Values.database.mode "embedded" }}
 {{- $esEmb := eq .Values.elasticsearch.mode "embedded" }}
@@ -84,6 +85,12 @@
 {{- if not $kvEmb }}{{ $networks = append $networks .Values.kvrocks.network }}{{ end }}
 {{- if not $natsEmb }}{{ $networks = append $networks .Values.nats.network }}{{ end }}
 {{- range .Values.extraNetworks }}{{ $networks = append $networks . }}{{ end }}
+{{- /* `internal` is the stack's own overlay. An external one by that name would collapse into
+       it: RAGFlow would silently stay off the operator's overlay, or, with nothing embedded,
+       reference a network the stack never declares. */ -}}
+{{- if has "internal" (concat (list .Values.exposure.network .Values.database.network .Values.elasticsearch.network .Values.storage.network .Values.kvrocks.network .Values.nats.network) .Values.extraNetworks) }}
+{{-   fail "an external overlay is named \"internal\" (exposure.network / a backend's network / extraNetworks), the name of this stack's own overlay. Rename it." }}
+{{- end }}
 {{- $networks = $networks | uniq }}
 
 {{- /* Every credential RAGFlow reads, as variable => secret. The embedded backends mount the
@@ -375,8 +382,10 @@ services:
 
   {{- /* RustFS (storage.mode: embedded), one drive, root keys from the two secrets RAGFlow
          signs with, read through RUSTFS_*_FILE. The wrapper refuses a key file that is empty,
-         holds more than one word, or is the public default `rustfsadmin`, which RustFS itself
-         only warns about. RAGFlow creates a bucket per dataset itself. */}}
+         holds whitespace other than a final newline (RustFS trims it, RAGFlow's $(cat) keeps
+         all but trailing newlines, so the two would sign with different keys), or is the public
+         default `rustfsadmin`, which RustFS itself only warns about. RAGFlow creates a bucket
+         per dataset itself. */}}
   rustfs:
     image: {{ .Values.storage.embedded.image.repository }}:{{ .Values.storage.embedded.image.tag }}
     entrypoint:
@@ -386,8 +395,8 @@ services:
       - >-
         set -eu;
         for f in "$$RUSTFS_ACCESS_KEY_FILE" "$$RUSTFS_SECRET_KEY_FILE"; do
-        w="$$(wc -w 2>/dev/null < "$$f" | tr -d ' ' || true)";
-        if [ "$${w:-0}" != 1 ]; then echo "$$f is missing or empty, or the key has whitespace inside it - refusing to start" >&2; exit 1; fi;
+        k="$$(cat "$$f" 2>/dev/null || true)";
+        if [ -z "$$k" ] || [ "$$(printf '%s' "$$k" | tr -d '[:space:]')" != "$$k" ]; then echo "$$f is missing or empty, or the key holds whitespace other than a final newline - refusing to start" >&2; exit 1; fi;
         if [ "$$(LC_ALL=C tr -cd '[:alnum:]' < "$$f")" = rustfsadmin ]; then echo "$$f holds the public default rustfsadmin - refusing to start" >&2; exit 1; fi;
         done;
         exec /entrypoint.sh rustfs
@@ -457,7 +466,7 @@ services:
         p="$$(cat "$$f" 2>/dev/null || true)";
         case "$$p" in ''|*[[:space:]]*|*'#'*|*'"'*|*"'"*|*'\'*) echo "$$f is missing or empty, or the password holds whitespace, # or a quote or backslash, which the kvrocks config file would cut or unquote - refusing to start" >&2; exit 1;; esac;
         umask 077;
-        printf 'bind 0.0.0.0\nport 6379\ndir /var/lib/kvrocks\nrequirepass %s\n' "$$p" > /tmp/kvrocks.conf;
+        printf 'bind 0.0.0.0\nport 6379\ndir /var/lib/kvrocks\nlog-dir stdout\nrequirepass %s\n' "$$p" > /tmp/kvrocks.conf;
         exec kvrocks -c /tmp/kvrocks.conf --pidfile /var/run/kvrocks/kvrocks.pid
     secrets:
       - {{ .Values.kvrocks.passwordSecretName }}

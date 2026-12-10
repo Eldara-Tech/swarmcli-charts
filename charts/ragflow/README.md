@@ -14,8 +14,8 @@ on port 80. It keeps no local state: everything lives in five backing services, 
 | `kvrocks` | cache, distributed locks, checkpoints (Redis protocol) | kvrocks | kvrocks or Redis, e.g. the [redis](../redis) chart |
 | `nats` | the JetStream queue the ingestion workers consume | NATS | a NATS server with JetStream |
 
-The embedded backends sit on the stack's own `internal` overlay, which is not attachable, and each
-is pinned to one data node. RAGFlow reaches each at a release-scoped alias,
+The embedded backends sit on the stack's own `internal` overlay, which is not attachable, and with
+persistence on each is pinned to the data node. RAGFlow reaches each at a release-scoped alias,
 `<release>-<service>`, never the bare service name, which another stack's service on a shared
 overlay such as `traefik-public` could also answer to. RAGFlow itself has no volume and
 schedules anywhere.
@@ -54,7 +54,7 @@ any key of that configuration, so an external service may listen on any port.
    the stored credentials cannot be decrypted and every connector must be entered again.
 
    The embedded MySQL refuses a database password with a quote or backslash, which its image's
-   first-start SQL does not escape. RustFS takes the S3 keys as its root keys: one word each,
+   first-start SQL does not escape. RustFS takes the S3 keys as its root keys: no whitespace,
    never its public default
    `rustfsadmin`. kvrocks' password may not hold whitespace, `#`, a quote or a backslash, which
    its config file would cut or unquote.
@@ -134,13 +134,21 @@ account.
   joined to that overlay, can reach it on port 80.
 
 The image's nginx accepts uploads up to 1 GiB; RAGFlow itself caps one document at 128 MiB
-(`MAX_DOCUMENT_UPLOAD_SIZE` through `extraEnv` raises it).
+(`MAX_DOCUMENT_UPLOAD_SIZE` through `extraEnv` raises it). Behind Traefik an upload must also
+arrive within its entrypoint's read timeout, which the [traefik](../traefik) chart leaves at
+Traefik v3's default of 60 seconds.
 
 ## Backing services
 
 Each backend's `mode` is `embedded` or `external`. In embedded mode the chart ignores the
-backend's address values (it is always reachable by its service name); in external mode it runs
-nothing and RAGFlow joins the backend's `network`.
+backend's address values (RAGFlow dials its alias, `<release>-mysql:3306`,
+`http://<release>-elasticsearch:9200`, `<release>-rustfs:9000`, `<release>-kvrocks:6379`,
+`<release>-nats:4222`); in external mode it runs nothing and RAGFlow joins the backend's
+`network`.
+
+**Switching a backend's mode on an installed release moves no data**: the new backend starts
+empty. swarmcli does not prune, so the old embedded service keeps running with its volume until
+you remove it (`docker service rm <release>_<service>`); migrate its data first if you need it.
 
 ### Database
 
@@ -157,7 +165,8 @@ RAGFlow's metadata database is MySQL or MariaDB here. Its `DB_TYPE` accepts `mys
   ```bash
   swarmcli charts install mariadb swarmcli-charts/mariadb \
     --set auth.appUser.username=ragflow --set auth.appUser.database=rag_flow \
-    --set auth.appUser.secretName=ragflow_db_password
+    --set auth.appUser.secretName=ragflow_db_password \
+    --set 'extraArgs[0]=--max-connections=1000'
   ```
 
   and `database.host=mariadb_mariadb` on `database.network=mariadb-net` (the defaults).
@@ -244,6 +253,11 @@ an overlay needs as a data source, at the cost of letting any user reach every s
 RAGFlow's networks. RAGFlow has no narrower allow-list, so keep `extraNetworks` to what RAGFlow
 should reach.
 
+**Never select the `local` code sandbox** in the admin console's sandbox settings. It runs agent
+code inside the RAGFlow task itself, with no isolation (upstream calls it "not a security
+boundary"), and that task holds every backend credential: the code could read them from
+`/run/secrets`.
+
 ## Storage and backups
 
 With `persistence.enabled` (default) every embedded backend has a named volume and is pinned to
@@ -255,9 +269,18 @@ for RustFS, 999 for kvrocks (`install -d -o <uid> <dir>`); MySQL takes ownership
 NATS runs as root.
 
 A consistent backup covers every backend at the same moment, since the database refers to objects,
-index entries and queue state. The simplest is cold: scale RAGFlow to 0
-(`docker service scale ragflow_ragflow=0`), back up the backends' volumes (or, external, the
-servers themselves), and scale it back to 1.
+index entries and queue state. The simplest is cold, with every service stopped, because a copy
+of a running database's or Elasticsearch's data directory may not restore (release `ragflow`):
+
+```bash
+docker service scale ragflow_ragflow=0
+docker service scale ragflow_mysql=0 ragflow_elasticsearch=0 ragflow_rustfs=0 ragflow_kvrocks=0 ragflow_nats=0
+# back up the volumes (or the host paths) on the data node, then:
+docker service scale ragflow_mysql=1 ragflow_elasticsearch=1 ragflow_rustfs=1 ragflow_kvrocks=1 ragflow_nats=1
+docker service scale ragflow_ragflow=1
+```
+
+External backends are backed up where they run, with RAGFlow scaled to 0 meanwhile.
 
 ## Upgrades
 
