@@ -168,9 +168,12 @@ case "$case" in
     failed="$(grep -E '^mysql_exporter_collector_success\{[^}]*\} 0$' <<<"$m" || true)"
     [ -z "$failed" ] || bad "metrics: mysqld-exporter collectors failing: $failed"
     # Every series the shipped rules and dashboard read must exist, or an alert can never fire.
+    # The collector appends _total to a counter that lacks it, so a name has to be checked here,
+    # against what it serves. Expressions only: comments and annotations name other things.
     chart_abs="$(cd "$2" && pwd)"
-    wanted="$(cat "$chart_abs/monitoring/ragflow-rules.yml" "$chart_abs/monitoring/ragflow-dashboard.json" \
-      | grep -oE '(mysql|elasticsearch|kvrocks|gnatsd|jetstream|rustfs)_[a-z0-9_]+' | sort -u)"
+    exprs="$(sed -e '/^[[:space:]]*#/d' -e '/summary:/d' -e '/description:/d' "$chart_abs/monitoring/ragflow-rules.yml")
+$(jq -r '.. | .expr? // empty' "$chart_abs/monitoring/ragflow-dashboard.json")"
+    wanted="$(grep -oE '(mysql|elasticsearch|kvrocks|gnatsd|jetstream|rustfs)_[a-z0-9_]+' <<<"$exprs" | sort -u)"
     missing=""
     for metric in $wanted; do
       grep -E "^${metric}[{ ]" <<<"$m" >/dev/null || missing="$missing $metric"

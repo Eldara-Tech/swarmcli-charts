@@ -639,8 +639,8 @@
     {
       "id": 9,
       "type": "timeseries",
-      "title": "Statements",
-      "description": "Statements MySQL ran per second.",
+      "title": "Commands",
+      "description": "Commands MySQL ran per second, by type (its Com_ counters).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -687,9 +687,9 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(mysql_global_status_questions{stack=\"$stack\",job=~\".+_metrics\"}[$__rate_interval]))",
+          "expr": "sum by (command) (rate(mysql_global_status_commands_total{stack=\"$stack\",job=~\".+_metrics\"}[$__rate_interval])) > 0",
           "refId": "A",
-          "legendFormat": "statements",
+          "legendFormat": "{{command}}",
           "range": true
         }
       ]

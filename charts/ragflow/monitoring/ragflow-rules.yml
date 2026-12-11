@@ -6,7 +6,9 @@
 # Every series reaches Prometheus through the release's collector, so its `job` is
 # <release>_metrics and its origin is exported_job: mysql, elasticsearch, kvrocks or nats for a
 # scraped exporter (each with its own `up`), RustFS's push without one. Alerts aggregate
-# `by (stack)`, the release.
+# `by (stack)`, the release. Names are the exporters' own, except that the collector appends
+# _total to a counter that lacks it: mysqld-exporter's mysql_global_status_questions arrives as
+# mysql_global_status_questions_total.
 # Critical only while RAGFlow loses service, writes or data now: a backend down, Elasticsearch
 # red, a full kvrocks disk, a full NATS stream (RAGFlow then loses the tasks it queues) and
 # RustFS without its drive. Everything that predicts one of those is a warning. The embedded

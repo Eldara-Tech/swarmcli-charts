@@ -390,7 +390,7 @@ the two files.
   `RAGFlowKvrocksDiskSpaceLow`, `RAGFlowKvrocksBackgroundErrors`, `RAGFlowNATSStreamNearFull`,
   `RAGFlowNATSStorageNearLimit`, `RAGFlowIngestionStalled` and `RAGFlowRustFSCapacityLow`.
 - **Dashboard** (`ragflow-dashboard.json`, uid `ragflow`): each backend's state, then MySQL
-  connections and statements, Elasticsearch heap and disk, kvrocks disk, clients and memory, NATS
+  connections and commands, Elasticsearch heap and disk, kvrocks disk, clients and memory, NATS
   stream fill, consumer backlog and JetStream store, RustFS capacity and requests. Pick a release
   by its `stack`.
 
