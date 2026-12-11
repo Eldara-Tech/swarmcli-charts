@@ -388,11 +388,13 @@ the two files.
 
 - **Alerts** (`ragflow-rules.yml`). Critical, while RAGFlow loses service, writes or data now:
   `RAGFlowMySQLDown`, `RAGFlowElasticsearchUnreachable`, `RAGFlowElasticsearchClusterRed`,
-  `RAGFlowKvrocksDown`, `RAGFlowKvrocksDiskFull`, `RAGFlowNATSDown`, `RAGFlowNATSStreamFull` (a
-  full stream refuses the tasks RAGFlow queues), `RAGFlowRustFSNotReporting` and
-  `RAGFlowRustFSDriveOffline`. Warnings for what predicts one of those: `RAGFlowExporterDown`,
-  `RAGFlowMySQLConnectionsNearLimit`, `RAGFlowElasticsearchHeapTooHigh` (from
-  elasticsearch_exporter's example rules, Apache-2.0), `RAGFlowElasticsearchDiskSpaceLow`,
+  `RAGFlowElasticsearchDiskFull` (past the flood stage, indices read-only), `RAGFlowKvrocksDown`,
+  `RAGFlowKvrocksDiskFull`, `RAGFlowNATSDown`, `RAGFlowNATSStreamFull` and
+  `RAGFlowNATSStorageFull` (either refuses the tasks RAGFlow queues),
+  `RAGFlowRustFSNotReporting` and `RAGFlowRustFSDriveOffline`. Warnings for what predicts one of
+  those: `RAGFlowExporterDown`, `RAGFlowMySQLConnectionsNearLimit`,
+  `RAGFlowElasticsearchHeapTooHigh` (from elasticsearch_exporter's example rules, Apache-2.0, where
+  it is critical), `RAGFlowElasticsearchDiskSpaceLow`,
   `RAGFlowKvrocksDiskSpaceLow`, `RAGFlowKvrocksBackgroundErrors`, `RAGFlowNATSStreamNearFull`,
   `RAGFlowNATSStorageNearLimit`, `RAGFlowIngestionStalled` and `RAGFlowRustFSCapacityLow`.
 - **Dashboard** (`ragflow-dashboard.json`, uid `ragflow`): each backend's state, then MySQL
