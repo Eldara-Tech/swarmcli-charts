@@ -329,10 +329,12 @@ so every `metrics.*` key renders as `<no value>`
   init file; RustFS gets its push settings in its environment. Elasticsearch, kvrocks and NATS
   keep running: a one-shot, `<release>_elasticsearch-exporter-user`, creates Elasticsearch's
   exporter user through the security API.
-- **Only the collector joins `monitoring`.** mysqld-exporter's and elasticsearch-exporter's
-  `/probe` endpoints send their credentials to whatever host a caller names, and kvrocks-exporter
-  holds kvrocks' only credential, so every exporter stays on the stack's internal overlay. The
-  collector receives OTLP unauthenticated there, behind a `memory_limiter`.
+- **Only the collector joins `monitoring`.** mysqld-exporter's `/probe` sends its credentials to
+  whatever host a caller names, elasticsearch-exporter's makes requests to any address, and
+  kvrocks-exporter holds kvrocks' only credential, so every exporter stays on the stack's internal
+  overlay. The collector's OTLP receiver, though, answers on both overlays, unauthenticated, behind
+  a `memory_limiter`; whatever is pushed to it is labelled as RustFS, so a push cannot pose as an
+  exporter's series and hide a backend's outage.
 - **Rotating** an exporter password: create a secret under a new name and point
   `metrics.mysql.secretName` or `metrics.elasticsearch.secretName` at it. The MySQL one restarts
   MySQL, the Elasticsearch one runs the one-shot again.
@@ -344,7 +346,11 @@ so every `metrics.*` key renders as `<no value>`
 - **Turning metrics off leaves the collector and the exporters running**, because swarmcli deploys
   without pruning: `docker service rm <release>_metrics <release>_mysql-exporter
   <release>_elasticsearch-exporter <release>_elasticsearch-exporter-user <release>_kvrocks-exporter
-  <release>_nats-exporter`.
+  <release>_nats-exporter`. The exporters' accounts stay too: drop them with `DROP USER
+  'exporter'@'%'` in MySQL (as root, from `docker exec` into its task) and by deleting the
+  `ragflow_exporter` user and role through Elasticsearch's security API.
+- **RAGFlowRustFSNotReporting** fires only while the release's collector is up, so neither an
+  uninstall nor turning metrics off raises it, once the collector is removed as above.
 - With **swarmcli-cd**, add the two exporter secrets to `allow.secrets` and `monitoring` to
   `allow.networks`.
 

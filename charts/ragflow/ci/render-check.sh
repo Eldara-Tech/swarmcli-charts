@@ -263,7 +263,8 @@ else
     fi
   done
   cfg="$(yq -r '.services.metrics.environment.COLLECTOR_CONFIG' "$out")"
-  [ "$(yq -r '.service.pipelines.metrics.processors[0]' <<<"$cfg")" = memory_limiter ] || note "metrics: memory_limiter is not first in the pipeline"
+  [ "$(yq -r '[.service.pipelines[] | .processors[0]] | unique | join(",")' <<<"$cfg")" = memory_limiter ] \
+    || note "metrics: memory_limiter is not first in every pipeline"
   [ "$(yq -r '.processors.memory_limiter | .check_interval + " " + (.limit_mib | tostring) + " " + (.spike_limit_mib | tostring)' <<<"$cfg")" = "1s 200 50" ] \
     || note "metrics: the memory_limiter is not 1s/200/50"
   [ "$(yq -r '.exporters.prometheus.endpoint' <<<"$cfg")" = 0.0.0.0:8889 ] || note "metrics: the collector does not serve on 8889"
@@ -271,7 +272,13 @@ else
   if [ "$case" = embedded ]; then
     [ "$jobs" = "elasticsearch=tasks.ci_elasticsearch-exporter:9114 kvrocks=tasks.ci_kvrocks-exporter:9121 mysql=tasks.ci_mysql-exporter:9104 nats=tasks.ci_nats-exporter:7777 " ] \
       || note "metrics: scrape jobs are '$jobs'"
-    [ "$(yq -r '.service.pipelines.metrics.receivers | join(",")' <<<"$cfg")" = prometheus,otlp ] || note "metrics: the collector does not receive both scrapes and OTLP"
+    # Pushes run in a pipeline of their own that stamps them RustFS, so none can pose as an
+    # exporter's series (the OTLP receiver listens on the metrics overlay too).
+    [ "$(yq -r '.service.pipelines | to_entries | .[] | .key + "=" + (.value.receivers | join(",")) + "/" + (.value.processors | join(","))' <<<"$cfg" | sort | tr '\n' ' ')" \
+        = "metrics/otlp=otlp/memory_limiter,resource/rustfs metrics/scrape=prometheus/memory_limiter " ] \
+      || note "metrics: the scrape and OTLP pipelines are not separate, or the OTLP one does not stamp its data"
+    [ "$(yq -r '.processors["resource/rustfs"].attributes[0] | .key + "=" + .value + "/" + .action' <<<"$cfg")" = "service.name=RustFS/upsert" ] \
+      || note "metrics: pushed data is not stamped service.name RustFS"
     [ "$(yq -r '.services.rustfs.environment.RUSTFS_OBS_ENDPOINT' "$out")" = http://ci-metrics:4318 ] || note "metrics: RustFS does not push to the collector's alias"
     mysql_cmd="$(yq -r '.services.mysql.command[0]' "$out")"
     grep -F -- '--init-file=/tmp/ragflow-exporter.sql' <<<"$mysql_cmd" >/dev/null || note "metrics: MySQL runs no init file"
@@ -284,7 +291,7 @@ else
     done
   else
     # extra-networks: the store is external, so no push and no RustFS settings.
-    [ "$(yq -r '.service.pipelines.metrics.receivers | join(",")' <<<"$cfg")" = prometheus ] || note "metrics: an OTLP receiver without an embedded RustFS"
+    [ "$(yq -r '.service.pipelines | keys | join(",")' <<<"$cfg")" = metrics/scrape ] || note "metrics: an OTLP pipeline without an embedded RustFS"
     [ "$(yq -r '.receivers | has("otlp")' <<<"$cfg")" = false ] || note "metrics: an OTLP receiver is configured without an embedded RustFS"
   fi
 fi
@@ -318,6 +325,8 @@ if [ "$case" = "default" ]; then
   refused 'metrics.mysql.username ("ragflow") must differ' --set metrics.enabled=true --set metrics.mysql.username=ragflow
   refused 'metrics.elasticsearch.username ("elastic") is a built-in' --set metrics.enabled=true --set metrics.elasticsearch.username=elastic
   refused 'metrics.enabled has nothing to export' -f "$chart/ci/external-values.yaml" --set metrics.enabled=true
+  refused 'metrics.mysql.secretName must differ' --set metrics.enabled=true --set metrics.mysql.secretName=ragflow_db_password
+  refused 'metrics.elasticsearch.secretName must differ' --set metrics.enabled=true --set metrics.elasticsearch.secretName=ragflow_elastic_password
   rm -f "$errf"
 fi
 

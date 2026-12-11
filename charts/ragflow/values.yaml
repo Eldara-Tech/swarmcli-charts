@@ -286,9 +286,10 @@ nats:
 # One OpenTelemetry Collector, <release>_metrics, is the only service on `network`, carrying
 # the two discovery labels prometheus.io/scrape=true and prometheus.io/port=8889, as the
 # prometheus-stack chart finds it. It scrapes an exporter per embedded backend over the stack's
-# internal overlay and receives RustFS's own OTLP push there. The exporters never join
-# `network`: mysqld-exporter's and elasticsearch-exporter's /probe endpoints send their
-# credentials to whatever host a caller names.
+# internal overlay and receives RustFS's own OTLP push. The exporters never join `network`:
+# mysqld-exporter's /probe sends its credentials to whatever host a caller names,
+# elasticsearch-exporter's makes requests to any address, and kvrocks-exporter holds kvrocks'
+# only credential.
 #   mysql          mysqld-exporter, as its own user (`username`, PROCESS and REPLICATION CLIENT
 #                  only, never the application's account) with the password in `secretName`.
 #                  MySQL creates that user at every start from an init file, because its root

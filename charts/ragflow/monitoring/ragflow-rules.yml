@@ -10,9 +10,11 @@
 # _total to a counter that lacks it: mysqld-exporter's mysql_global_status_questions arrives as
 # mysql_global_status_questions_total.
 # Critical only while RAGFlow loses service, writes or data now: a backend down, Elasticsearch
-# red, a full kvrocks disk, a full NATS stream (RAGFlow then loses the tasks it queues) and
-# RustFS without its drive. Everything that predicts one of those is a warning. The embedded
-# Elasticsearch is one node, so only red alerts: yellow is normal there.
+# red or past its flood stage (indices read-only), a full kvrocks disk, a full NATS stream or
+# JetStream store (RAGFlow then loses the tasks it queues) and RustFS without its drive.
+# Everything that predicts one of those is a warning, ElasticsearchHeapTooHigh included, which
+# upstream rates critical. The embedded Elasticsearch is one node, so only red alerts: yellow is
+# normal there.
 # Derived: ElasticsearchHeapTooHigh from the example rules in
 # prometheus-community/elasticsearch_exporter (Apache-2.0); the RustFS alerts from
 # charts/rustfs; the rest are this chart's.
@@ -97,6 +99,17 @@ groups:
         annotations:
           summary: 'The Elasticsearch of RAGFlow {{ $labels.stack }} is running out of disk'
           description: 'Elasticsearch of {{ $labels.stack }} has used {{ $value | humanizePercentage }} of its data disk; at 95% it makes its indices read-only.'
+      - alert: RAGFlowElasticsearchDiskFull
+        expr: |
+          max by (stack) (1 - elasticsearch_filesystem_data_available_bytes{job=~".+_metrics",exported_job="elasticsearch"}
+            / elasticsearch_filesystem_data_size_bytes{job=~".+_metrics",exported_job="elasticsearch"})
+            > 0.95
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'The Elasticsearch of RAGFlow {{ $labels.stack }} has passed its flood stage'
+          description: 'Elasticsearch of {{ $labels.stack }} has used {{ $value | humanizePercentage }} of its data disk and makes its indices read-only: RAGFlow cannot index a document until space is freed and the block lifted.'
 
       - alert: RAGFlowKvrocksDown
         expr: max by (stack) (kvrocks_up{job=~".+_metrics",exported_job="kvrocks"}) == 0
@@ -189,6 +202,17 @@ groups:
         annotations:
           summary: 'The JetStream store of RAGFlow {{ $labels.stack }} is near its limit'
           description: 'JetStream of {{ $labels.stack }} has used {{ $value | humanizePercentage }} of its storage limit; at the limit every stream refuses new messages.'
+      - alert: RAGFlowNATSStorageFull
+        expr: |
+          max by (stack) (gnatsd_varz_jetstream_stats_storage{job=~".+_metrics",exported_job="nats"}
+            / (gnatsd_varz_jetstream_config_max_storage{job=~".+_metrics",exported_job="nats"} > 0))
+            > 0.95
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'The JetStream store of RAGFlow {{ $labels.stack }} is full'
+          description: 'JetStream of {{ $labels.stack }} has used {{ $value | humanizePercentage }} of its storage limit: its streams refuse new messages, and RAGFlow loses the tasks it queues.'
       # Documents wait to be parsed and none has been handed to a worker for 30 minutes. One
       # long document (a large PDF) can hold the only worker that long, so this is a warning.
       - alert: RAGFlowIngestionStalled
@@ -206,10 +230,13 @@ groups:
       # update. Its process gauges are pushed whether or not anyone uses the store, so their
       # absence means RustFS stopped pushing. Only a release that reported in the last day
       # counts, so one with an external store raises nothing.
+      # Only while the release's collector itself is up (its own target has no exported_job), so
+      # an uninstall, or metrics turned off and the collector removed, raises nothing.
       - alert: RAGFlowRustFSNotReporting
         expr: |
           max by (stack) (max_over_time(rustfs_system_process_uptime_seconds{job=~".+_metrics"}[1d]))
             unless on (stack) max by (stack) (rustfs_system_process_uptime_seconds{job=~".+_metrics"})
+            and on (stack) max by (stack) (up{job=~".+_metrics",exported_job=""}) == 1
         for: 10m
         labels:
           severity: critical

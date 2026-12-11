@@ -194,8 +194,8 @@ $(jq -r '.. | .expr? // empty' "$chart_abs/monitoring/ragflow-dashboard.json")"
     else
       bad "metrics: the Elasticsearch exporter role is: $role"
     fi
-    # The exporters stay off the monitoring overlay: their /probe would send their credentials
-    # anywhere a caller names.
+    # The exporters stay off the monitoring overlay: mysqld-exporter's /probe would send its
+    # credentials anywhere a caller names, kvrocks-exporter holds kvrocks' only credential.
     for e in mysql-exporter:9104 elasticsearch-exporter:9114 kvrocks-exporter:9121 nats-exporter:7777; do
       code="$(docker run --rm --network monitoring "$CURL_IMAGE" -s -o /dev/null -w '%{http_code}' --max-time 5 "http://tasks.${release}_${e}/metrics" 2>/dev/null || true)"
       [ "$code" = 000 ] || bad "metrics: ${e%%:*} answers on the monitoring overlay (HTTP $code)"
