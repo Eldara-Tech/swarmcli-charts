@@ -5,7 +5,7 @@ version: 0.1.0
 # appVersion is the default image tag for ghcr.io/open-webui/open-webui, which publishes every
 # release both with and without the leading v.
 # renovate: image=ghcr.io/open-webui/open-webui
-appVersion: "0.13.5"
+appVersion: "v0.14.0"
 # Oldest swarmcli whose chart engine renders this chart; verified by
 # scripts/floor-check.sh against a real binary of that version.
 swarmcliVersion: ">= 1.11.0"
