@@ -4,7 +4,7 @@ description: Ollama self-hosted LLM server for Docker Swarm — offline models, 
 version: 0.2.0
 # appVersion is the default image tag for ollama/ollama.
 # renovate: image=ollama/ollama
-appVersion: "0.40.18"
+appVersion: "0.40.22"
 # Oldest swarmcli whose chart engine renders this chart; verified by
 # scripts/floor-check.sh against a real binary of that version. 1.13.0 is the first that reads
 # a chart's files/ (the gateway's Caddyfile, auth.enabled).
