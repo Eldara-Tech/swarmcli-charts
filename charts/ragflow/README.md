@@ -333,8 +333,8 @@ so every `metrics.*` key renders as `<no value>`
   whatever host a caller names, elasticsearch-exporter's makes requests to any address, and
   kvrocks-exporter holds kvrocks' only credential, so every exporter stays on the stack's internal
   overlay. The collector's OTLP receiver, though, answers on both overlays, unauthenticated, behind
-  a `memory_limiter`; whatever is pushed to it is labelled as RustFS, so a push cannot pose as an
-  exporter's series and hide a backend's outage.
+  a `memory_limiter`; it keeps only RustFS's own metric families from a push and labels them as
+  RustFS, so a push cannot pose as an exporter's series and hide a backend's outage.
 - **Rotating** an exporter password: create a secret under a new name and point
   `metrics.mysql.secretName` or `metrics.elasticsearch.secretName` at it. The MySQL one restarts
   MySQL, the Elasticsearch one runs the one-shot again.

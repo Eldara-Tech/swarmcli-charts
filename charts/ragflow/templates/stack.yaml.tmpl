@@ -781,8 +781,9 @@ services:
   # `up` (Prometheus's scrape_* series pass too); every series keeps its origin as exported_job
   # (mysql, elasticsearch, kvrocks, nats, or RustFS for the push), which monitoring/ selects on.
   # The OTLP receiver listens on both overlays, unauthenticated, so pushes run in a pipeline of
-  # their own that stamps them service.name RustFS: a push can never pose as an exporter's
-  # series and hide, say, a MySQL outage. The memory_limiter, first in both pipelines, refuses
+  # their own that keeps only RustFS's metric families (rustfs*) and stamps them service.name
+  # RustFS: a push cannot pose as an exporter's series, by name, type or an exported_job
+  # attribute, and hide, say, a MySQL outage. The memory_limiter, first in both pipelines, refuses
   # data from 150 MiB and forces a GC at 200 MiB, below the service's memory limit. The image has
   # no shell, so there is no healthcheck; a collector that stops answering is prometheus-stack's
   # TargetDown.
@@ -822,6 +823,10 @@ services:
             limit_mib: 200
             spike_limit_mib: 50
 {{- if $s3Metrics }}
+          filter/rustfs:
+            error_mode: ignore
+            metric_conditions:
+              - 'not IsMatch(metric.name, "^rustfs")'
           resource/rustfs:
             attributes:
               - key: service.name
@@ -843,7 +848,7 @@ services:
 {{- if $s3Metrics }}
             metrics/otlp:
               receivers: [otlp]
-              processors: [memory_limiter, resource/rustfs]
+              processors: [memory_limiter, filter/rustfs, resource/rustfs]
               exporters: [prometheus]
 {{- end }}
     networks:

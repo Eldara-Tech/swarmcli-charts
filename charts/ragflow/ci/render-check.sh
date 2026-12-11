@@ -272,13 +272,16 @@ else
   if [ "$case" = embedded ]; then
     [ "$jobs" = "elasticsearch=tasks.ci_elasticsearch-exporter:9114 kvrocks=tasks.ci_kvrocks-exporter:9121 mysql=tasks.ci_mysql-exporter:9104 nats=tasks.ci_nats-exporter:7777 " ] \
       || note "metrics: scrape jobs are '$jobs'"
-    # Pushes run in a pipeline of their own that stamps them RustFS, so none can pose as an
-    # exporter's series (the OTLP receiver listens on the metrics overlay too).
+    # Pushes run in a pipeline of their own that keeps only RustFS's families and stamps them
+    # RustFS, so none can pose as an exporter's series (the OTLP receiver listens on the metrics
+    # overlay too).
     [ "$(yq -r '.service.pipelines | to_entries | .[] | .key + "=" + (.value.receivers | join(",")) + "/" + (.value.processors | join(","))' <<<"$cfg" | sort | tr '\n' ' ')" \
-        = "metrics/otlp=otlp/memory_limiter,resource/rustfs metrics/scrape=prometheus/memory_limiter " ] \
+        = "metrics/otlp=otlp/memory_limiter,filter/rustfs,resource/rustfs metrics/scrape=prometheus/memory_limiter " ] \
       || note "metrics: the scrape and OTLP pipelines are not separate, or the OTLP one does not stamp its data"
     [ "$(yq -r '.processors["resource/rustfs"].attributes[0] | .key + "=" + .value + "/" + .action' <<<"$cfg")" = "service.name=RustFS/upsert" ] \
       || note "metrics: pushed data is not stamped service.name RustFS"
+    [ "$(yq -r '.processors["filter/rustfs"].metric_conditions | join(",")' <<<"$cfg")" = 'not IsMatch(metric.name, "^rustfs")' ] \
+      || note "metrics: pushed data is not limited to RustFS's metric families"
     [ "$(yq -r '.services.rustfs.environment.RUSTFS_OBS_ENDPOINT' "$out")" = http://ci-metrics:4318 ] || note "metrics: RustFS does not push to the collector's alias"
     mysql_cmd="$(yq -r '.services.mysql.command[0]' "$out")"
     grep -F -- '--init-file=/tmp/ragflow-exporter.sql' <<<"$mysql_cmd" >/dev/null || note "metrics: MySQL runs no init file"

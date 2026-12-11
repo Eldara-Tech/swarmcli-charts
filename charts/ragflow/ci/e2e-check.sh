@@ -179,6 +179,18 @@ $(jq -r '.. | .expr? // empty' "$chart_abs/monitoring/ragflow-dashboard.json")"
       grep -E "^${metric}[{ ]" <<<"$m" >/dev/null || missing="$missing $metric"
     done
     if [ -z "$missing" ]; then note "metrics: every series monitoring/ reads is served"; else bad "metrics: monitoring/ reads series the collector does not serve:$missing"; fi
+    # The OTLP receiver answers on the monitoring overlay, unauthenticated. A push posing as the
+    # MySQL exporter (a mysql_* family and an exported_job=mysql attribute) must be dropped, while
+    # RustFS's own push keeps arriving (asserted above).
+    spoof="$(printf '{"resourceMetrics":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"mysql"}}]},"scopeMetrics":[{"metrics":[{"name":"mysql_e2e_spoof","gauge":{"dataPoints":[{"asDouble":1,"timeUnixNano":"%s000000000","attributes":[{"key":"exported_job","value":{"stringValue":"mysql"}}]}]}}]}]}]}' "$(date +%s)")"
+    code="$(docker run --rm -i --network monitoring "$CURL_IMAGE" -s -o /dev/null -w '%{http_code}' --max-time 10 \
+      -H 'Content-Type: application/json' --data-binary @- "http://${release}_metrics:4318/v1/metrics" <<<"$spoof" || true)"
+    sleep 5
+    if grep -E '^mysql_e2e_spoof' <<<"$(scrape 2>/dev/null || true)" >/dev/null; then
+      bad "metrics: a push posing as the MySQL exporter is served"
+    else
+      note "metrics: a push posing as the MySQL exporter (HTTP $code) is dropped"
+    fi
     # Least privilege, as the servers themselves report it.
     grants="$(docker exec -e MYSQL_PWD="$DBPW" "$(cid_of "${release}_mysql")" mysql -uroot -N -e "SHOW GRANTS FOR 'exporter'@'%'" 2>&1 || true)"
     # shellcheck disable=SC2016 # backquotes are MySQL's, not a command substitution
