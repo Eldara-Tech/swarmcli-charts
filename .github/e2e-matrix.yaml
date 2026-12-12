@@ -202,6 +202,19 @@ include:
   # embedded PostgreSQL) are render-only here — covered by charts.yml, and still run in
   # local `make e2e`.
   - { chart: zammad,        cases: "embedded-backing",                                                              timeout: 20m }
+  # ragflow: both backend shapes. `embedded` runs RAGFlow with its own MySQL, Elasticsearch,
+  # RustFS, kvrocks and NATS; `external` points every backend at a throwaway server
+  # ci/e2e-setup.sh stands up on a non-default port and an overlay of its own (MariaDB,
+  # Elasticsearch 9, RustFS with a pre-created bucket, Redis, NATS), so every address reaches
+  # RAGFlow through the RAGFLOW_* overrides. ci/e2e-check.sh drives the API through the
+  # published port: healthz all ok, the superuser signs in with its secret and creates a user,
+  # who uploads a document and downloads it back; external also finds the object under the
+  # configured bucket and prefix and RAGFlow's keys in Redis database 2. `embedded` also turns
+  # metrics on: the check scrapes the collector from the monitoring overlay (every backend healthy,
+  # every series monitoring/ reads present), checks the exporters' grants and that none answers on
+  # that overlay, and runs promtool on the rules. The other fixtures are render-only in CI. A
+  # ~375 MB image plus Elasticsearch and the first start's migrations need the long budget.
+  - { chart: ragflow,       cases: "embedded external",                                                             timeout: 15m }
   # vaultwarden: the two exposure shapes (default traefik-labelled + published), both
   # external-DB branches, edge and sso. ci/e2e-setup.sh creates the dummy secrets and the data
   # node label for every fixture, and for postgres/mysql stands up a throwaway PostgreSQL /

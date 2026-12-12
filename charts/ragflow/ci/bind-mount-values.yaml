@@ -1,0 +1,16 @@
+# Host-path persistence for every embedded backend (host-mount acknowledgment).
+database:
+  embedded:
+    volumePath: /srv/ragflow/mysql
+elasticsearch:
+  embedded:
+    volumePath: /srv/ragflow/elasticsearch
+storage:
+  embedded:
+    volumePath: /srv/ragflow/rustfs
+kvrocks:
+  embedded:
+    volumePath: /srv/ragflow/kvrocks
+nats:
+  embedded:
+    volumePath: /srv/ragflow/nats

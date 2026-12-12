@@ -1,0 +1,15 @@
+# Every backend embedded and pinned to the data node (ci/e2e-setup.sh labels it), published so
+# ci/e2e-check.sh reaches the web app on the host, with the Elasticsearch heap trimmed for a CI
+# runner. Metrics are on: the collector, an exporter per backend and RustFS's push, scraped from
+# the monitoring overlay by ci/e2e-check.sh. The label proves user labels stay off the collector.
+exposure:
+  mode: published
+publish:
+  port: 18412
+elasticsearch:
+  embedded:
+    javaOpts: "-Xms512m -Xmx512m"
+metrics:
+  enabled: true
+labels:
+  team: rag
