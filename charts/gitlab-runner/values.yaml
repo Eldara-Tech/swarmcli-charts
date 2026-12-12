@@ -69,7 +69,7 @@ runner:
 # There is no Swarm executor and never was: the runner drives the plain engine on ONE node.
 docker:
   # Image a job gets when its .gitlab-ci.yml names none.
-  image: alpine:3.24
+  image: alpine:3.25
   # always | if-not-present | never
   pullPolicy: if-not-present
   # Mount the node's Docker socket INTO every job container, so a job can run `docker
