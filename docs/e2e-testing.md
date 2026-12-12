@@ -479,7 +479,8 @@ Two fixtures consume it:
 
 - **openclaw** and **keycloak** ship an `edge` fixture. Their `ci/e2e-setup.sh` calls
   `edge_up` (installs traefik on `traefik-public` with the dashboard off and a dummy ACME
-  email, keeping the default `:80/:443` host ports), and `ci/e2e-check.sh` calls
+  email, publishing host ports `:80` and `:8443` — not `:443`, which some GitHub-hosted
+  runners already hold, actions/runner-images#15496), and `ci/e2e-check.sh` calls
   `edge_assert_routed <host> <path>` — a curl through the edge with a matching `Host:`
   header must return 200 from the app (`/healthz` for openclaw, `/realms/master` for
   keycloak) — plus `edge_assert_unrouted` for an unknown host (404). The fixture sets
