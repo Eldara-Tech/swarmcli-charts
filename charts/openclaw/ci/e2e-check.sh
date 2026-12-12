@@ -72,11 +72,20 @@ if ! docker exec "$cid" node -e \
 fi
 echo "  backend: gateway reaches mock-ollama over ai-internal"
 
+# The CLI goes through the running gateway, which requires its token; `docker exec` does not
+# inherit the launch wrapper's OPENCLAW_GATEWAY_TOKEN, so load it from the secret as the
+# README tells operators to.
+oc() {
+  docker exec "$cid" sh -c \
+    'export OPENCLAW_GATEWAY_TOKEN="$(cat /run/secrets/openclaw_gateway_token)"; exec openclaw "$@"' \
+    openclaw "$@"
+}
+
 # (b) Point OpenClaw at the backend the ONLY supported way — config, not env. Use the exact
 #     form the chart's launch wrapper uses: `openclaw config set --batch-json` takes a JSON
 #     ARRAY of {path, value} objects (not a nested config object).
 cfg='[{"path":"models.providers.ollama.baseUrl","value":"http://mock-ollama:11434"},{"path":"models.providers.ollama.api","value":"ollama"},{"path":"models.providers.ollama.apiKey","value":"test"}]'
-if ! out="$(docker exec "$cid" openclaw config set --batch-json "$cfg" 2>&1)"; then
+if ! out="$(oc config set --batch-json "$cfg" 2>&1)"; then
   echo "  FAIL: openclaw config set rejected the ollama provider"
   printf '%s\n' "$out" | sed 's/^/    /'
   exit 1
@@ -85,9 +94,9 @@ fi
 # (c) Trigger OpenClaw to contact the backend (discovery -> GET /api/tags; a one-shot infer
 #     -> /api/chat|/api/generate). Best-effort — the assertion is on what the mock actually
 #     received, not these commands' exit codes (their exact flags vary by OpenClaw version).
-docker exec "$cid" openclaw models list --provider ollama >/dev/null 2>&1 || true
-docker exec "$cid" openclaw models list >/dev/null 2>&1 || true
-docker exec "$cid" openclaw infer model run --model ollama/mockllama:latest \
+oc models list --provider ollama >/dev/null 2>&1 || true
+oc models list >/dev/null 2>&1 || true
+oc infer model run --model ollama/mockllama:latest \
   --prompt 'reply with ok' >/dev/null 2>&1 || true
 
 # (d) Assert the mock recorded an OpenClaw-originated Ollama API call (NOT the /probe above).

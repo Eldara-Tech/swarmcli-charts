@@ -128,9 +128,12 @@ its **config** — the `baseUrl` cannot come from env:
 ```
 
 ```bash
-# 2. inside OpenClaw (Control UI, or exec into the gateway container), set the endpoint:
-openclaw config set --batch-json \
-  '{"models":{"providers":{"ollama":{"baseUrl":"http://ollama:11434","api":"ollama"}}}}'
+# 2. inside OpenClaw (Control UI, or exec into the gateway container), set the endpoint.
+#    The CLI goes through the running gateway, so it needs the gateway token:
+cid=$(docker ps -q -f "label=com.docker.swarm.service.name=<release>_gateway")   # on the pinned node
+docker exec "$cid" sh -c \
+  'export OPENCLAW_GATEWAY_TOKEN="$(cat /run/secrets/openclaw_gateway_token)"; openclaw config set --batch-json "$1"' _ \
+  '[{"path":"models.providers.ollama.baseUrl","value":"http://ollama:11434"},{"path":"models.providers.ollama.api","value":"ollama"}]'
 ```
 
 (Setting only `OLLAMA_API_KEY` via `extraEnv` makes OpenClaw auto-discover from
