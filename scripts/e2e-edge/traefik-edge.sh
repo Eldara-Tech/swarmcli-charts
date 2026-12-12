@@ -91,12 +91,15 @@ edge_up() {
 
   # Install the in-repo traefik chart as the edge. Dashboard off drops the otherwise
   # required dashboard.host; a dummy ACME email keeps the resolver well-formed (no cert is
-  # ever requested — routed apps use plain HTTP — so ACME stays dormant). Default :80/:443
-  # host ports are kept (already proven on CI runners by the traefik chart's own e2e).
+  # ever requested — routed apps use plain HTTP — so ACME stays dormant). HTTPS is
+  # published on host :8443, not :443: some GitHub-hosted runners hold 127.0.0.2:443 from
+  # boot (actions/runner-images#15496), which makes a host-mode :443 bind fail. Nothing
+  # here uses a host port anyway; _edge_curl reaches the VIP over the overlay.
   echo "   edge: installing traefik chart as release '$EDGE_RELEASE'"
   if ! out="$("$sc" charts install "$EDGE_RELEASE" "$E2E_EDGE_ROOT/charts/traefik" \
       --set traefik.dashboard.enabled=false \
-      --set traefik.acme.email=admin@example.com 2>&1)"; then
+      --set traefik.acme.email=admin@example.com \
+      --set 'ports[1].target=443' --set 'ports[1].published=8443' 2>&1)"; then
     echo "   FAIL: edge traefik install was rejected"
     printf '%s\n' "$out" | sed 's/^/      /'
     return 1
