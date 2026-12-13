@@ -89,6 +89,14 @@ references, whatever its name. A default install needs:
 entry is the name itself, so an override in values needs the same change here. See
 [`allow`](https://github.com/Eldara-Tech/swarmcli-cd/blob/main/docs/configuration.md#allow-optional) in the swarmcli-cd docs.
 
+## Upgrading
+
+Every boot re-applies the chart-managed keys with `openclaw config set` before the gateway
+starts. A newer image can reject a key an older one wrote into `openclaw.json` (2026.12.8 <!-- appversion-ok -->
+retired `meta.lastTouchedAt`), so when `config set` fails the launch wrapper runs
+`openclaw doctor --fix --non-interactive` once and retries. The gateway exits only if the retry
+fails too, and Doctor's output in the task log says why.
+
 ## Exposure modes
 
 Set `exposure.mode`:

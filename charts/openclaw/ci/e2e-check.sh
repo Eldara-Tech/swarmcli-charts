@@ -11,6 +11,9 @@
 # hit /healthz from inside the container — the same call the chart's healthcheck uses, so
 # it needs neither curl (absent from the image) nor the operator's gateway token.
 #
+# For the `upgrade` fixture it upgrades the release from the fixture's older image to the
+# chart's appVersion on the same data volume, and proves the gateway serves again.
+#
 # For the `backend` fixture it additionally proves the model-backend wiring the chart
 # README describes, in two stages: (a) the chart's backend.network actually lets the gateway
 # reach the co-located backend, and (b) once OpenClaw is pointed at it the CORRECT way
@@ -29,24 +32,76 @@ gateway_cid() { docker ps -q -f "label=com.docker.swarm.service.name=${release}_
 # Wait for the gateway HTTP to actually serve. Task "Running" != serving (the image's
 # healthcheck has a 120s start period), and an unhealthy task may be replaced under it, so
 # re-resolve the container each attempt. Retry for up to ~2.5 min.
-ok=0
-for _ in $(seq 1 30); do
-  cid="$(gateway_cid)"
-  if [ -n "$cid" ] && docker exec "$cid" node -e \
-      "fetch('http://127.0.0.1:18789/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" \
-      2>/dev/null; then
-    ok=1
-    break
+wait_healthz() {
+  local ok=0
+  for _ in $(seq 1 30); do
+    cid="$(gateway_cid)"
+    if [ -n "$cid" ] && docker exec "$cid" node -e \
+        "fetch('http://127.0.0.1:18789/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" \
+        2>/dev/null; then
+      ok=1
+      break
+    fi
+    sleep 5
+  done
+  if [ "$ok" -ne 1 ]; then
+    echo "  FAIL: ${release}_gateway /healthz never became ready"
+    docker service ps "${release}_gateway" --no-trunc 2>/dev/null | sed 's/^/    /' || true
+    exit 1
   fi
-  sleep 5
-done
-if [ "$ok" -ne 1 ]; then
-  echo "  FAIL: ${release}_gateway /healthz never became ready"
-  docker service ps "${release}_gateway" --no-trunc 2>/dev/null | sed 's/^/    /' || true
-  exit 1
+  cid="$(gateway_cid)"
+  echo "  ${release}_gateway: /healthz OK"
+}
+wait_healthz
+
+# --- upgrade fixture: the release runs the fixture's older image (ci/upgrade-values.yaml),
+# whose config writes left meta.lastTouchedAt in openclaw.json. Upgrade it in place to the
+# chart's appVersion, which retired that key, and prove the gateway serves again because the
+# launch wrapper repaired the config with Doctor and retried. Runs `swarmcli charts upgrade`
+# itself, so it needs $SWARMCLI, as scripts/e2e-test.sh exports it. --------------------
+if [ "$case" = "upgrade" ]; then
+  SWARMCLI="${SWARMCLI:-swarmcli}"
+  chart="$(cd "$2" && pwd)"
+  svc="${release}_gateway"
+  app="$(sed -n 's/^appVersion: *"\(.*\)"$/\1/p' "$chart/Chart.yaml")"
+  from="$(sed -n 's/^  tag: *"\(.*\)"$/\1/p' "$chart/ci/upgrade-values.yaml")"
+  image() { docker service inspect -f '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "$svc"; }
+  legacy_key() {
+    docker exec "$cid" node -e \
+      "process.exit('lastTouchedAt' in (require('/home/node/.openclaw/openclaw.json').meta || {}) ? 0 : 1)"
+  }
+  case "$(image)" in *:"$from"|*:"$from"@*) ;; *)
+    echo "  FAIL: the release does not run the fixture's image.tag $from: $(image)"; exit 1 ;; esac
+  legacy_key || {
+    echo "  FAIL: $from did not write meta.lastTouchedAt, so this fixture no longer reproduces the upgrade"
+    exit 1
+  }
+  extra="$(mktemp)"
+  trap 'rm -f "$extra"' EXIT
+  printf 'image:\n  tag: ""\n' >"$extra"
+  if ! out="$("$SWARMCLI" charts upgrade "$release" "$chart" -f "$chart/ci/upgrade-values.yaml" \
+      -f "$extra" --wait --timeout 10m 2>&1)"; then
+    echo "  FAIL: the upgrade to $app did not roll out"
+    printf '%s\n' "$out" | sed 's/^/    /'
+    docker service ps "$svc" --no-trunc 2>/dev/null | sed 's/^/    /' || true
+    docker service logs --tail 20 "$svc" 2>&1 | sed 's/^/    /' || true
+    exit 1
+  fi
+  case "$(image)" in *:"$app"|*:"$app"@*) ;; *)
+    echo "  FAIL: the service does not run $app after the upgrade: $(image)"; exit 1 ;; esac
+  wait_healthz
+  if legacy_key; then
+    echo "  FAIL: meta.lastTouchedAt is still in openclaw.json after the upgrade"
+    exit 1
+  fi
+  logs="$(docker service logs "$svc" 2>&1 || true)"
+  grep -qF 'running openclaw doctor --fix --non-interactive' <<<"$logs" || {
+    echo "  FAIL: the gateway serves, but the wrapper's Doctor retry never ran, so this proves nothing"
+    exit 1
+  }
+  echo "  upgrade: $from -> $app serves on the old volume; the wrapper repaired the legacy key with Doctor"
+  exit 0
 fi
-cid="$(gateway_cid)"
-echo "  ${release}_gateway: /healthz OK"
 
 # --- edge fixture: prove a request routes THROUGH the stood-up traefik edge to the gateway
 # (issue #63). The in-container /healthz above proved the app serves; now assert it is

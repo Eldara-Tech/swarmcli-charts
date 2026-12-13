@@ -26,14 +26,19 @@ version: "3.9"
           env OpenClaw reads for auth) — the value stays out of the compose file / inspect;
        2. `openclaw config set` the Control-UI allowed origins (required for non-loopback
           browser access) and, in proxied modes, the trusted-proxy CIDRs. OpenClaw has NO
-          env var for these keys, so config set is the only way in; abort if it fails;
+          env var for these keys, so config set is the only way in. If it fails, run
+          `openclaw doctor --fix --non-interactive` once and retry: an image upgrade can leave
+          a key the old version wrote that the new one rejects (2026.12.8 retired
+          meta.lastTouchedAt), and the gateway's own startup migration never gets to run
+          because this step comes first. Abort if the retry fails too;
        3. exec the gateway (--allow-unconfigured clears the gateway.mode config guard so it
           boots from empty state; finish configuring via the Control UI afterwards).
        These two keys are re-applied on every boot (chart-managed). "$$" escapes a "$". */}}
 {{- $origins := .Values.allowedOrigins | default (list $publicOrigin) }}
 {{- $batch := list (dict "path" "gateway.controlUi.allowedOrigins" "value" $origins) }}
 {{- if and $proxied .Values.trustedProxies }}{{ $batch = append $batch (dict "path" "gateway.trustedProxies" "value" .Values.trustedProxies) }}{{- end }}
-{{- $cfg := printf "openclaw config set --batch-json '%s' || { echo 'config set failed, aborting gateway start' >&2; exit 1; }" ($batch | toJson) }}
+{{- $set := printf "openclaw config set --batch-json '%s'" ($batch | toJson) }}
+{{- $cfg := printf "%s || { echo 'config set failed, running openclaw doctor --fix --non-interactive and retrying' >&2; openclaw doctor --fix --non-interactive; %s; } || { echo 'config set failed, aborting gateway start' >&2; exit 1; }" $set $set }}
 {{- $launch := printf "exec openclaw gateway%s --bind %s --port %v" (ternary " --allow-unconfigured" "" .Values.allowUnconfigured) .Values.gatewayBind .Values.service.port }}
 {{- $launch = printf "export OPENCLAW_GATEWAY_TOKEN=\"$$(cat /run/secrets/%s)\"; %s; %s" .Values.auth.secretName $cfg $launch }}
 
