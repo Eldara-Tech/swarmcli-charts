@@ -1,0 +1,10 @@
+# The default shape installed at an OLDER OpenClaw: 2026.7.1, which chart 0.2.3 shipped. Its
+# `openclaw config set` (the launch wrapper's, on every boot) stamps meta.lastTouchedAt into
+# openclaw.json on the data volume, and 2026.12.8 retired that key. ci/e2e-check.sh then runs
+# `swarmcli charts upgrade` to the chart's appVersion on the same volume and proves the gateway
+# serves again, through the wrapper's Doctor retry. Renovate ignores ci/, so the old tag stays
+# put; move it forward when it falls out of what the chart supports.
+image:
+  tag: "2026.7.1"
+ingress:
+  host: openclaw.example.com

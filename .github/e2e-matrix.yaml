@@ -10,10 +10,14 @@
 # per-fixture convergence budget (E2E_TIMEOUT). An optional `name` titles the job
 # (`e2e (<name>)`, default the chart), so one chart can run two jobs in parallel.
 include:
-  # openclaw: ALL fixtures (cases: "" => no filter) — keeps the #60 backend
-  # regression guard and picks up the #63 edge-routing fixture automatically. Its
-  # >=2 GB image + 120s health start period needs the 10m per-fixture budget.
-  - { chart: openclaw,      cases: "",                                                                                timeout: 10m }
+  # openclaw: every fixture but upgrade — keeps the #60 backend regression guard and the #63
+  # edge-routing fixture. Its >=2 GB image + 120s health start period needs the 10m
+  # per-fixture budget.
+  - { chart: openclaw,      cases: "backend default edge ephemeral host-path own-proxy published-port",               timeout: 10m }
+  # openclaw upgrade, a job of its own: installed at an older OpenClaw whose config writes leave
+  # meta.lastTouchedAt behind, then `swarmcli charts upgrade` to the chart's appVersion on the
+  # same volume. ci/e2e-check.sh proves the gateway serves again via the wrapper's Doctor retry.
+  - { chart: openclaw,      name: "openclaw upgrade", cases: "upgrade",                                               timeout: 10m }
   # airbyte: mock (oauth2-proxy, on the chart's bundled RustFS), noauth (auth.mode none behind
   # the traefik edge's basic auth) and login (Airbyte's own login through the edge), both on an
   # external S3 (SeaweedFS), against the throwaway PostgreSQL, S3 and OIDC mock its
