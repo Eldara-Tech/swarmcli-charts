@@ -62,7 +62,7 @@ redis:
 temporal:
   image:
     repository: temporalio/temporal
-    tag: "1.10.1"
+    tag: "1.10.2"
 # The bundled S3 store, deployed only while storage.endpoint is empty.
 rustfs:
   image:
