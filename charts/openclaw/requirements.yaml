@@ -25,5 +25,11 @@ networks:
     description: "Optional external overlay for a network-reachable LLM backend (e.g. Ollama); referenced only when backend.enabled. Provisioned by that backend's operator"
 secrets:
   - name: "{{ .Values.auth.secretName }}"
-    description: "Gateway API token (OPENCLAW_GATEWAY_TOKEN_FILE). Pre-create: printf 'S3cr3t' | docker secret create openclaw_gateway_token -"
+    description: "Gateway API token (auth.mode token). Pre-create: printf 'S3cr3t' | docker secret create openclaw_gateway_token -"
+  - name: "{{ .Values.auth.passwordSecretName }}"
+    description: "Loopback-only maintenance password (auth.mode oidc). Pre-create: openssl rand -hex 32 | tr -d '\\n' | docker secret create openclaw_gateway_password -"
+  - name: "{{ .Values.oidc.clientSecretName }}"
+    description: "OIDC client secret for oauth2-proxy (auth.mode oidc), from your provider's client settings"
+  - name: "{{ .Values.oidc.cookieSecretName }}"
+    description: "oauth2-proxy cookie secret (auth.mode oidc). Pre-create: openssl rand -hex 16 | tr -d '\\n' | docker secret create openclaw_oidc_cookie_secret -"
 configs: []

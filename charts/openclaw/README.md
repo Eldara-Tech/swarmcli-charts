@@ -97,6 +97,76 @@ retired `meta.lastTouchedAt`), so when `config set` fails the launch wrapper run
 `openclaw doctor --fix --non-interactive` once and retries. The gateway exits only if the retry
 fails too, and Doctor's output in the task log says why.
 
+## Single sign-on (OIDC)
+
+`auth.mode: oidc` puts [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) in front
+of the gateway. It signs people in against your OIDC provider (Keycloak, for example) and passes
+their e-mail address to OpenClaw's
+[trusted-proxy auth](https://docs.openclaw.ai/gateway/trusted-proxy-auth). There is no shared
+token, and a new browser is approved automatically. OpenClaw has no OIDC login of its own, so a
+proxy like this is the supported way to do it.
+
+One gateway serves one team. OpenClaw supports "a single operator or a mutually trusting team"
+per gateway: sessions, agents and memory are shared across the team, and the per-person profiles
+are not a security boundary between colleagues.
+
+**How it is wired.**
+- Requests go Traefik → oauth2-proxy → gateway.
+- The gateway leaves `exposure.network` for the stack's private `oidc` overlay, which only
+  oauth2-proxy shares. OpenClaw trusts that overlay's subnet (`oidc.networkSubnet`) for the
+  identity header, so pick a subnet no other network in the swarm uses.
+- oauth2-proxy keeps sessions in an ephemeral Redis: when Redis restarts, people sign in again.
+- `exposure.mode` must be `traefik` or `none`.
+
+**Setting it up.**
+
+1. In the provider, create a confidential client with the redirect URI
+   `https://<ingress.host>/oauth2/callback`. In Keycloak:
+   - turn on client authentication and the standard flow;
+   - add a "Group Membership" mapper with token claim name `groups` and "Full group path" off,
+     so `oidc.allowedGroups` can name the group.
+2. Create the secrets:
+
+   ```bash
+   printf '%s' '<client secret>' | docker secret create openclaw_oidc_client_secret -
+   openssl rand -hex 16 | tr -d '\n' | docker secret create openclaw_oidc_cookie_secret -
+   openssl rand -hex 32 | tr -d '\n' | docker secret create openclaw_gateway_password -
+   ```
+
+3. Install or upgrade with values like these:
+
+   ```yaml
+   auth:
+     mode: oidc
+   oidc:
+     issuerUrl: https://keycloak.example.com/realms/main
+     clientId: openclaw
+     allowedGroups: [openclaw-team]
+     admins: [you@example.com]
+   ```
+
+4. Everyone who signs in gets the `member` role. A member can chat, use every agent and answer
+   approvals, but cannot change gateway settings. An admin in `oidc.admins` signs in once, then
+   needs the `administrator` role, because the role caps their `operator.admin` grant until
+   then. The maintenance password works from inside the container only:
+
+   ```bash
+   cid=$(docker ps -q -f "label=com.docker.swarm.service.name=<release>_gateway")
+   oc() { docker exec -it "$cid" sh -c 'export OPENCLAW_GATEWAY_PASSWORD="$(cat /run/secrets/openclaw_gateway_password)"; exec openclaw "$@"' openclaw "$@"; }
+   oc users list --json
+   oc gateway call users.setRole --params '{"profileId":"<profile id>","role":"administrator"}'
+   ```
+
+**What to know about this mode.**
+- The chart owns `gateway.auth`, `gateway.trustedProxies`, `gateway.publicOrigin` and
+  `gateway.roles`, and re-applies them on every boot.
+- Going back to `auth.mode: token` is not automatic. The gateway keeps
+  `gateway.auth.mode: trusted-proxy` in its config, then refuses to start next to the token.
+- The mobile app and a remote `openclaw` CLI are not covered. They would need the proxy to admit
+  them some other way, and OpenClaw documents that only for Cloudflare Access.
+- With swarmcli-cd, the application's `allow` needs the three secrets above under `secrets`,
+  and `traefik-public` under `networks`.
+
 ## Exposure modes
 
 Set `exposure.mode`:
@@ -161,7 +231,18 @@ co-located Ollama; use the config `baseUrl` above.)
 | `persistence.dataPath` | `""` | Host dir for `/home/node/.openclaw`; when set, bind-mounts it and takes precedence over `dataVolume` (needs the `host-mount` acknowledgment) |
 | `persistence.authPath` | `""` | Host dir for `/home/node/.config/openclaw`; when set, bind-mounts it and takes precedence over `authVolume` |
 | `persistence.nodeLabel` | `openclaw-data` | Node label the data pin renders from (`node.labels.<nodeLabel> == true`); dropped when persistence is off, `""` skips the pin |
-| `auth.secretName` | `openclaw_gateway_token` | External Swarm secret holding the (always-required) gateway API token |
+| `auth.mode` | `token` | `token` (shared gateway token, devices approved by hand) \| `oidc` (single sign-on, see [Single sign-on (OIDC)](#single-sign-on-oidc)) |
+| `auth.secretName` | `openclaw_gateway_token` | External Swarm secret holding the gateway API token (token mode) |
+| `auth.passwordSecretName` | `openclaw_gateway_password` | External Swarm secret holding the loopback-only maintenance password (oidc mode) |
+| `oidc.provider` | `keycloak-oidc` | oauth2-proxy provider: `keycloak-oidc` or `oidc` |
+| `oidc.issuerUrl` / `oidc.clientId` | Keycloak example / `openclaw` | The OIDC client oauth2-proxy signs people in with |
+| `oidc.clientSecretName` / `oidc.cookieSecretName` | `openclaw_oidc_client_secret` / `openclaw_oidc_cookie_secret` | External Swarm secrets for oauth2-proxy |
+| `oidc.allowedGroups` | `[]` | Groups allowed to sign in (the `groups` claim); empty ⇒ anyone the provider signs in |
+| `oidc.admins` | `[]` | E-mail addresses granted `operator.admin` (`gateway.auth.identityScopes`) |
+| `oidc.networkSubnet` | `10.250.250.0/27` | Subnet of the private overlay between oauth2-proxy and the gateway; OpenClaw trusts it for the identity header |
+| `oidc.cookieRefresh` / `oidc.scope` / `oidc.cookieName` / `oidc.upstreamTimeout` | see `values.yaml` | oauth2-proxy session and upstream settings |
+| `oidc.trustedProxyIp` | `10.0.0.0/8` | Addresses oauth2-proxy accepts `X-Forwarded-*` from (your Traefik) |
+| `oauth2Proxy.image` / `redis.image` | see `values.yaml` | oauth2-proxy and its session Redis (oidc mode) |
 | `exposure.mode` | `traefik` | `traefik` \| `published` \| `none` |
 | `exposure.network` | `traefik-public` | External ingress overlay (traefik & none modes) |
 | `ingress.host` | `openclaw.example.com` | Public hostname (Traefik rule + default allowed origin) |
@@ -175,7 +256,7 @@ co-located Ollama; use the config `baseUrl` above.)
 | `publish.mode` | `ingress` | `ingress` (routing mesh) or `host` (pinned node) |
 | `service.port` | `18789` | Container HTTP port (Traefik LB / publish target) |
 | `allowedOrigins` | `[]` | Control-UI allowed origins (`gateway.controlUi.allowedOrigins`, list) — required for non-loopback; empty ⇒ `["<scheme>://<host>"]` |
-| `trustedProxies` | `[]` | Proxy IPs/CIDRs to trust for `X-Forwarded-*` (`gateway.trustedProxies`, proxied modes); e.g. `["10.0.1.0/24"]` |
+| `trustedProxies` | `[]` | Proxy IPs/CIDRs to trust for `X-Forwarded-*` (`gateway.trustedProxies`, proxied modes); e.g. `["10.0.1.0/24"]`. In oidc mode, added to `oidc.networkSubnet` |
 | `gatewayBind` | `lan` | Gateway bind interface, passed as `--bind` (`lan` so the proxy can reach it) |
 | `allowUnconfigured` | `true` | Launch with `--allow-unconfigured` so the gateway boots from empty state (auth still enforced); set `false` only if you pre-seed `openclaw.json` |
 | `backend.enabled` | `false` | Join `backend.network` for a network-reachable backend |
@@ -193,7 +274,8 @@ External resources (declared in `requirements.yaml`, validated by swarmcli's pre
 
 - **Network** `traefik-public` (traefik & none modes) — `autoCreate:false`, operator/traefik-provisioned.
 - **Network** `backend.network` (only when `backend.enabled`) — `autoCreate:false`, provisioned by the backend's operator.
-- **Secret** `openclaw_gateway_token` (always required) — operator-created, never chart-created.
+- **Secret** `openclaw_gateway_token` (token mode) — operator-created, never chart-created.
+- **Secrets** `openclaw_gateway_password`, `openclaw_oidc_client_secret`, `openclaw_oidc_cookie_secret` (oidc mode) — operator-created.
 
 ## Security note
 

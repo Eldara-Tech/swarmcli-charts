@@ -57,6 +57,32 @@ if [ "$case" = "backend" ]; then
   done
 fi
 
+# --- oidc fixture only: the three secrets auth.mode oidc needs, and the OIDC provider mock
+# (ci/mock-oidc.js) on traefik-public, where oauth2-proxy and ci/e2e-check.sh's sign-in client
+# reach it. oauth2-proxy exits at startup when discovery fails, so it must run first. --------
+if [ "$case" = "oidc" ]; then
+  docker secret inspect openclaw_gateway_password >/dev/null 2>&1 \
+    || printf 'e2e-maintenance' | docker secret create openclaw_gateway_password - >/dev/null
+  docker secret inspect openclaw_oidc_client_secret >/dev/null 2>&1 \
+    || printf 'e2e-client-secret' | docker secret create openclaw_oidc_client_secret - >/dev/null
+  docker secret inspect openclaw_oidc_cookie_secret >/dev/null 2>&1 \
+    || openssl rand -hex 16 | tr -d '\n' | docker secret create openclaw_oidc_cookie_secret - >/dev/null
+
+  docker service rm openclaw-e2e-oidc >/dev/null 2>&1 || true
+  docker config rm openclaw-e2e-mock-oidc >/dev/null 2>&1 || true
+  docker config create openclaw-e2e-mock-oidc "$dir/ci/mock-oidc.js" >/dev/null
+  docker service create --name openclaw-e2e-oidc --network traefik-public \
+    --config source=openclaw-e2e-mock-oidc,target=/mock.js \
+    --env ISSUER=http://openclaw-e2e-oidc:8080/realms/test \
+    node:22-alpine node /mock.js >/dev/null   # ISSUER == ci/oidc-values.yaml oidc.issuerUrl
+  for _ in $(seq 1 40); do
+    state="$(docker service ps openclaw-e2e-oidc --filter desired-state=running \
+      --format '{{.CurrentState}}' 2>/dev/null | sed -n 1p)"
+    case "$state" in Running*) break ;; esac
+    sleep 3
+  done
+fi
+
 # --- edge fixture only: stand up the traefik chart as a REAL edge on traefik-public, so
 # ci/e2e-check.sh can prove a request routes THROUGH it to the gateway (shared helper,
 # issue #63). Removed again by ci/e2e-teardown.sh. -------------------------------------
