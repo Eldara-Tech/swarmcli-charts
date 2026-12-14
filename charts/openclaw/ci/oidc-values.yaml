@@ -1,0 +1,13 @@
+# oidc: single sign-on. oauth2-proxy signs people in against the OIDC mock ci/e2e-setup.sh
+# stands up (openclaw-e2e-oidc on traefik-public, ci/mock-oidc.js) and passes their e-mail to
+# OpenClaw's trusted-proxy auth; the gateway sits on the stack's private oidc overlay only.
+# ci/e2e-check.sh signs in as a member of openclaw-team and as an outsider, and checks what
+# each one reaches.
+auth:
+  mode: oidc
+ingress:
+  host: openclaw.example.com
+oidc:
+  issuerUrl: http://openclaw-e2e-oidc:8080/realms/test
+  allowedGroups: [openclaw-team]
+  admins: [admin@example.com]

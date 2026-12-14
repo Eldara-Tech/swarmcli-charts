@@ -28,6 +28,13 @@ if [ "$case" = "backend" ]; then
   done
 fi
 
+if [ "$case" = "oidc" ]; then
+  docker service rm openclaw-e2e-oidc >/dev/null 2>&1 || true
+  docker config rm openclaw-e2e-mock-oidc >/dev/null 2>&1 || true
+  docker secret rm openclaw_gateway_password openclaw_oidc_client_secret openclaw_oidc_cookie_secret \
+    >/dev/null 2>&1 || true
+fi
+
 if [ "$case" = "host-path" ]; then
   rm -rf /tmp/openclaw-e2e >/dev/null 2>&1 || true
 fi

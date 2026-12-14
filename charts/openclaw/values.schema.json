@@ -25,7 +25,45 @@
     "auth": {
       "type": "object",
       "properties": {
-        "secretName": { "type": "string" }
+        "mode": { "type": "string", "enum": ["token", "oidc"] },
+        "secretName": { "type": "string" },
+        "passwordSecretName": { "type": "string" }
+      }
+    },
+    "oidc": {
+      "type": "object",
+      "properties": {
+        "provider": { "type": "string", "enum": ["keycloak-oidc", "oidc"] },
+        "issuerUrl": { "type": "string" },
+        "clientId": { "type": "string" },
+        "clientSecretName": { "type": "string" },
+        "cookieSecretName": { "type": "string" },
+        "cookieName": { "type": "string" },
+        "cookieRefresh": { "type": "string" },
+        "scope": { "type": "string" },
+        "allowedGroups": { "type": "array", "items": { "type": "string" } },
+        "admins": { "type": "array", "items": { "type": "string" } },
+        "networkSubnet": { "type": "string" },
+        "upstreamTimeout": { "type": "string" },
+        "trustedProxyIp": { "type": "string" }
+      }
+    },
+    "oauth2Proxy": {
+      "type": "object",
+      "properties": {
+        "image": {
+          "type": "object",
+          "properties": { "repository": { "type": "string" }, "tag": { "type": "string" } }
+        }
+      }
+    },
+    "redis": {
+      "type": "object",
+      "properties": {
+        "image": {
+          "type": "object",
+          "properties": { "repository": { "type": "string" }, "tag": { "type": "string" } }
+        }
       }
     },
     "exposure": {

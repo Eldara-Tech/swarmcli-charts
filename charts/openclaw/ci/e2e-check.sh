@@ -11,6 +11,9 @@
 # hit /healthz from inside the container — the same call the chart's healthcheck uses, so
 # it needs neither curl (absent from the image) nor the operator's gateway token.
 #
+# For the `oidc` fixture it signs in through oauth2-proxy against a provider mock and checks
+# who gets in, what reaches the gateway, and which identity OpenClaw recorded.
+#
 # For the `upgrade` fixture it upgrades the release from the fixture's older image to the
 # chart's appVersion on the same data volume, and proves the gateway serves again.
 #
@@ -100,6 +103,40 @@ if [ "$case" = "upgrade" ]; then
     exit 1
   }
   echo "  upgrade: $from -> $app serves on the old volume; the wrapper repaired the legacy key with Doctor"
+  exit 0
+fi
+
+# --- oidc fixture: sign in through oauth2-proxy against the provider mock (ci/oidc-client.js
+# plays the browser from traefik-public), then ask OpenClaw which identities it has seen: the
+# member who signed in, and not the address alice forged in X-Forwarded-Email. -------------
+if [ "$case" = "oidc" ]; then
+  if ! out="$(docker run --rm --network traefik-public \
+      -e PROXY="${release}_oauth2-proxy:4180" -e GATEWAY="${release}_gateway:18789" \
+      -e HOST=openclaw.example.com node:22-alpine node -e "$(cat "$2/ci/oidc-client.js")" 2>&1)"; then
+    echo "  FAIL: the OIDC sign-in checks failed"
+    printf '%s\n' "$out" | sed 's/^/    /'
+    docker service logs --tail 30 "${release}_oauth2-proxy" 2>&1 | sed 's/^/    /' || true
+    exit 1
+  fi
+  printf '%s\n' "$out" | sed 's/^/  /'
+  # The maintenance password works from loopback only; docker exec does not inherit the
+  # launch wrapper's export, so load it from the secret.
+  users="$(docker exec "$cid" sh -c \
+    'export OPENCLAW_GATEWAY_PASSWORD="$(cat /run/secrets/openclaw_gateway_password)"; openclaw users list --json' 2>&1)" || {
+    echo "  FAIL: openclaw users list failed with the maintenance password"
+    printf '%s\n' "$users" | sed 's/^/    /'
+    exit 1
+  }
+  grep -qF 'alice@example.com' <<<"$users" || {
+    echo "  FAIL: OpenClaw has no profile for alice@example.com after her sign-in"
+    printf '%s\n' "$users" | sed 's/^/    /'
+    exit 1
+  }
+  if grep -qF 'admin@example.com' <<<"$users"; then
+    echo "  FAIL: a forged X-Forwarded-Email reached OpenClaw as admin@example.com"
+    exit 1
+  fi
+  echo "  oidc: OpenClaw knows alice@example.com, and the forged admin@example.com never reached it"
   exit 0
 fi
 

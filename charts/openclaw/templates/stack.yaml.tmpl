@@ -18,9 +18,40 @@ version: "3.9"
        so include it there; proxied modes sit behind the proxy on standard ports. */}}
 {{- $publicOrigin := printf "%s://%s" $scheme .Values.ingress.host }}
 {{- if eq $mode "published" }}{{ $publicOrigin = printf "%s://%s:%v" $scheme .Values.ingress.host .Values.publish.port }}{{- end }}
+{{- /* auth.mode oidc: oauth2-proxy becomes the entry point on exposure.network, and the
+       gateway moves to the stack's private `oidc` overlay, which only oauth2-proxy shares.
+       That overlay's fixed subnet is what OpenClaw trusts for the identity header. */}}
+{{- $oidc := eq .Values.auth.mode "oidc" }}
+{{- if and $oidc (not $proxied) }}
+{{- fail "auth.mode oidc needs exposure.mode traefik or none: oauth2-proxy is the entry point and sits behind your TLS-terminating proxy." }}
+{{- end }}
+{{- $extNets := list }}
+{{- if $proxied }}{{ $extNets = append $extNets .Values.exposure.network }}{{- end }}
+{{- if .Values.backend.enabled }}{{ $extNets = append $extNets .Values.backend.network }}{{- end }}
 {{- $nets := list }}
-{{- if $proxied }}{{ $nets = append $nets .Values.exposure.network }}{{- end }}
+{{- if and $proxied (not $oidc) }}{{ $nets = append $nets .Values.exposure.network }}{{- end }}
+{{- if $oidc }}{{ $nets = append $nets "oidc" }}{{- end }}
 {{- if .Values.backend.enabled }}{{ $nets = append $nets .Values.backend.network }}{{- end }}
+{{- /* Deploy labels of the entry point: the gateway, or oauth2-proxy in oidc mode. */}}
+{{- $entryPort := ternary 4180 .Values.service.port $oidc }}
+{{- $entryLabels := list }}
+{{- if eq $mode "traefik" }}
+{{-   $entryLabels = append $entryLabels "traefik.enable=true" }}
+{{-   $entryLabels = append $entryLabels (printf "traefik.swarm.network=%s" .Values.exposure.network) }}
+{{-   $entryLabels = append $entryLabels (printf "traefik.constraint-label=%s" .Values.traefik.constraintLabel) }}
+{{-   $entryLabels = append $entryLabels (printf "traefik.http.routers.%s-http.rule=Host(`%s`)" $router .Values.ingress.host) }}
+{{-   $entryLabels = append $entryLabels (printf "traefik.http.routers.%s-http.entrypoints=%s" $router .Values.traefik.entrypoints.http) }}
+{{-   if .Values.ingress.tls }}
+{{- /* Redirect plain HTTP to HTTPS, then terminate TLS on the HTTPS router. */}}
+{{-     $entryLabels = append $entryLabels (printf "traefik.http.routers.%s-http.middlewares=%s" $router .Values.traefik.redirectMiddleware) }}
+{{-     $entryLabels = append $entryLabels (printf "traefik.http.routers.%s-https.rule=Host(`%s`)" $router .Values.ingress.host) }}
+{{-     $entryLabels = append $entryLabels (printf "traefik.http.routers.%s-https.entrypoints=%s" $router .Values.traefik.entrypoints.https) }}
+{{-     $entryLabels = append $entryLabels (printf "traefik.http.routers.%s-https.tls=true" $router) }}
+{{-     $entryLabels = append $entryLabels (printf "traefik.http.routers.%s-https.tls.certresolver=%s" $router .Values.traefik.certResolver) }}
+{{-   end }}
+{{-   $entryLabels = append $entryLabels (printf "traefik.http.services.%s.loadbalancer.server.port=%v" $router $entryPort) }}
+{{- end }}
+{{- range $key, $val := .Values.labels }}{{ $entryLabels = append $entryLabels (printf "%s=%v" $key $val) }}{{- end }}
 {{- /* Gateway launch (single sh -c; tini stays the entrypoint). Steps:
        1. load the gateway token from its mounted secret into OPENCLAW_GATEWAY_TOKEN (the
           env OpenClaw reads for auth) — the value stays out of the compose file / inspect;
@@ -36,11 +67,32 @@ version: "3.9"
        These two keys are re-applied on every boot (chart-managed). "$$" escapes a "$". */}}
 {{- $origins := .Values.allowedOrigins | default (list $publicOrigin) }}
 {{- $batch := list (dict "path" "gateway.controlUi.allowedOrigins" "value" $origins) }}
-{{- if and $proxied .Values.trustedProxies }}{{ $batch = append $batch (dict "path" "gateway.trustedProxies" "value" .Values.trustedProxies) }}{{- end }}
+{{- if $oidc }}
+{{- /* trusted-proxy auth (docs/gateway/trusted-proxy-auth.md, docs/start/multiplayer.md):
+         oauth2-proxy's X-Forwarded-Email is the identity, browsers are approved with member
+         scopes, oidc.admins get operator.admin, and everyone signed in gets the member role. */}}
+{{-   $member := list "operator.read" "operator.write" "operator.approvals" "operator.questions" }}
+{{-   $trusted := list .Values.oidc.networkSubnet }}
+{{-   range .Values.trustedProxies }}{{ $trusted = append $trusted . }}{{- end }}
+{{-   $admins := dict }}
+{{-   range .Values.oidc.admins }}{{ $_ := set $admins . (list "operator.admin") }}{{- end }}
+{{-   $batch = append $batch (dict "path" "gateway.publicOrigin" "value" $publicOrigin) }}
+{{-   $batch = append $batch (dict "path" "gateway.trustedProxies" "value" $trusted) }}
+{{-   $batch = append $batch (dict "path" "gateway.auth.mode" "value" "trusted-proxy") }}
+{{-   $batch = append $batch (dict "path" "gateway.auth.password" "value" (dict "source" "env" "provider" "default" "id" "OPENCLAW_GATEWAY_PASSWORD")) }}
+{{-   $batch = append $batch (dict "path" "gateway.auth.trustedProxy" "value" (dict "userHeader" "x-forwarded-email" "requiredHeaders" (list "x-forwarded-user") "deviceAutoApprove" (dict "enabled" true "scopes" $member))) }}
+{{-   $batch = append $batch (dict "path" "gateway.auth.identityScopes" "value" $admins) }}
+{{-   $roles := dict "member" (dict "sessions" (dict "others" "write") "agents" "*" "scopes" $member) "administrator" (dict "sessions" (dict "others" "write") "agents" "*" "scopes" (list "operator.admin")) }}
+{{-   $batch = append $batch (dict "path" "gateway.roles" "value" (dict "default" "member" "definitions" $roles)) }}
+{{- else if and $proxied .Values.trustedProxies }}{{ $batch = append $batch (dict "path" "gateway.trustedProxies" "value" .Values.trustedProxies) }}{{- end }}
 {{- $set := printf "openclaw config set --batch-json '%s'" ($batch | toJson) }}
 {{- $cfg := printf "%s || { echo 'config set failed, running openclaw doctor --fix --non-interactive and retrying' >&2; openclaw doctor --fix --non-interactive; %s; } || { echo 'config set failed, aborting gateway start' >&2; exit 1; }" $set $set }}
 {{- $launch := printf "exec openclaw gateway%s --bind %s --port %v" (ternary " --allow-unconfigured" "" .Values.allowUnconfigured) .Values.gatewayBind .Values.service.port }}
-{{- $launch = printf "export OPENCLAW_GATEWAY_TOKEN=\"$$(cat /run/secrets/%s)\"; %s; %s" .Values.auth.secretName $cfg $launch }}
+{{- /* token mode: the shared token. oidc mode: the loopback-only maintenance password
+       (trusted-proxy auth refuses to start next to a shared token). */}}
+{{- $secretEnv := ternary "OPENCLAW_GATEWAY_PASSWORD" "OPENCLAW_GATEWAY_TOKEN" $oidc }}
+{{- $secretName := ternary .Values.auth.passwordSecretName .Values.auth.secretName $oidc }}
+{{- $launch = printf "export %s=\"$$(cat /run/secrets/%s)\"; %s; %s" $secretEnv $secretName $cfg $launch }}
 
 services:
 
@@ -69,7 +121,7 @@ services:
 {{- end }}
 
     secrets:
-      - {{ .Values.auth.secretName }}
+      - {{ $secretName }}
 
     # Container-internal paths are fixed by the image + the mount points above.
     environment:
@@ -137,28 +189,76 @@ services:
 {{- end }}
       restart_policy:
         condition: any
-{{- if or (eq $mode "traefik") .Values.labels }}
+{{- if and $entryLabels (not $oidc) }}
       labels:
-{{- if eq $mode "traefik" }}
-        - "traefik.enable=true"
-        - "traefik.swarm.network={{ .Values.exposure.network }}"
-        - "traefik.constraint-label={{ .Values.traefik.constraintLabel }}"
-        # HTTP router
-        - "traefik.http.routers.{{ $router }}-http.rule=Host(`{{ .Values.ingress.host }}`)"
-        - "traefik.http.routers.{{ $router }}-http.entrypoints={{ .Values.traefik.entrypoints.http }}"
-{{- if .Values.ingress.tls }}
-        # Redirect plain HTTP to HTTPS, then terminate TLS on the HTTPS router.
-        - "traefik.http.routers.{{ $router }}-http.middlewares={{ .Values.traefik.redirectMiddleware }}"
-        - "traefik.http.routers.{{ $router }}-https.rule=Host(`{{ .Values.ingress.host }}`)"
-        - "traefik.http.routers.{{ $router }}-https.entrypoints={{ .Values.traefik.entrypoints.https }}"
-        - "traefik.http.routers.{{ $router }}-https.tls=true"
-        - "traefik.http.routers.{{ $router }}-https.tls.certresolver={{ .Values.traefik.certResolver }}"
+{{- range $entryLabels }}
+        - {{ . | quote }}
 {{- end }}
-        - "traefik.http.services.{{ $router }}.loadbalancer.server.port={{ .Values.service.port }}"
 {{- end }}
-{{- range $key, $val := .Values.labels }}
-        - "{{ $key }}={{ $val }}"
+
+{{- if $oidc }}
+
+  oauth2-proxy:
+    image: {{ .Values.oauth2Proxy.image.repository }}:{{ .Values.oauth2Proxy.image.tag }}
+    networks:
+      - {{ .Values.exposure.network }}
+      - oidc
+      - oidc-redis
+    secrets:
+      - {{ .Values.oidc.clientSecretName }}
+      - {{ .Values.oidc.cookieSecretName }}
+    command:
+      - --http-address=0.0.0.0:4180
+      - {{ printf "--provider=%s" .Values.oidc.provider | quote }}
+      - {{ printf "--oidc-issuer-url=%s" .Values.oidc.issuerUrl | quote }}
+      - {{ printf "--client-id=%s" .Values.oidc.clientId | quote }}
+      - --client-secret-file=/run/secrets/{{ .Values.oidc.clientSecretName }}
+      - --cookie-secret-file=/run/secrets/{{ .Values.oidc.cookieSecretName }}
+      - {{ printf "--cookie-name=%s" .Values.oidc.cookieName | quote }}
+      - {{ printf "--cookie-refresh=%s" .Values.oidc.cookieRefresh | quote }}
+      - --cookie-secure={{ $publicTLS }}
+      - {{ printf "--cookie-domain=%s" .Values.ingress.host | quote }}
+      - {{ printf "--redirect-url=%s/oauth2/callback" $publicOrigin | quote }}
+      - {{ printf "--whitelist-domain=%s" .Values.ingress.host | quote }}
+      - "--email-domain=*"
+{{- range .Values.oidc.allowedGroups }}
+      - {{ printf "--allowed-group=%s" . | quote }}
 {{- end }}
+      - {{ printf "--scope=%s" .Values.oidc.scope | quote }}
+      - --code-challenge-method=S256
+      - --skip-provider-button=true
+      - --reverse-proxy=true
+      - {{ printf "--trusted-proxy-ip=%s" .Values.oidc.trustedProxyIp | quote }}
+      - --session-store-type=redis
+      - {{ printf "--redis-connection-url=redis://%s_oidc-redis:6379" .Release.Name | quote }}
+      # OpenClaw reads the identity from X-Forwarded-Email (gateway.auth.trustedProxy).
+      - --pass-user-headers=true
+      - --set-xauthrequest=false
+      - --pass-access-token=false
+      - --pass-authorization-header=false
+      - --proxy-prefix=/oauth2
+      - {{ printf "--upstream=http://%s_gateway:%v/" .Release.Name .Values.service.port | quote }}
+      - {{ printf "--upstream-timeout=%s" .Values.oidc.upstreamTimeout | quote }}
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+{{- with $entryLabels }}
+      labels:
+{{- range . }}
+        - {{ . | quote }}
+{{- end }}
+{{- end }}
+
+  oidc-redis:
+    image: {{ .Values.redis.image.repository }}:{{ .Values.redis.image.tag }}
+    command: [redis-server, --save, "", --appendonly, "no"]
+    networks:
+      - oidc-redis
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
 {{- end }}
 
 {{- if and .Values.persistence.enabled (or (not .Values.persistence.dataPath) (not .Values.persistence.authPath)) }}
@@ -174,14 +274,30 @@ volumes:
 
 
 secrets:
-  {{ .Values.auth.secretName }}:
+  {{ $secretName }}:
     external: true
+{{- if $oidc }}
+  {{ .Values.oidc.clientSecretName }}:
+    external: true
+  {{ .Values.oidc.cookieSecretName }}:
+    external: true
+{{- end }}
 
-{{- if $nets }}
+{{- if or $extNets $oidc }}
 
 networks:
-{{- range $nets }}
+{{- range $extNets }}
   {{ . }}:
     external: true
+{{- end }}
+{{- if $oidc }}
+  oidc:
+    driver: overlay
+    ipam:
+      config:
+        - subnet: {{ .Values.oidc.networkSubnet }}
+  oidc-redis:
+    driver: overlay
+    internal: true
 {{- end }}
 {{- end }}
