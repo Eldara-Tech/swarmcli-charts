@@ -120,6 +120,14 @@
         "network": { "type": "string" }
       }
     },
+    "extraConfig": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": { "path": { "type": "string" }, "value": {} },
+        "required": ["path", "value"]
+      }
+    },
     "extraEnv": {
       "type": "object",
       "additionalProperties": { "type": "string" }

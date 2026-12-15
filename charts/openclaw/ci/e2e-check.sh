@@ -11,6 +11,9 @@
 # hit /healthz from inside the container — the same call the chart's healthcheck uses, so
 # it needs neither curl (absent from the image) nor the operator's gateway token.
 #
+# For the `extra-config` fixture it checks that an extraConfig entry OpenClaw rejects is
+# logged without keeping the gateway from starting.
+#
 # For the `oidc` fixture it signs in through oauth2-proxy against a provider mock and checks
 # who gets in, what reaches the gateway, and which identity OpenClaw recorded.
 #
@@ -106,6 +109,18 @@ if [ "$case" = "upgrade" ]; then
   exit 0
 fi
 
+# --- extra-config fixture: an extraConfig entry OpenClaw rejects is logged by the launch
+# wrapper, and the gateway serves anyway (the /healthz wait above proved the latter). ------
+if [ "$case" = "extra-config" ]; then
+  logs="$(docker service logs "${release}_gateway" 2>&1 || true)"
+  grep -qF 'extraConfig failed, starting without it' <<<"$logs" || {
+    echo "  FAIL: the rejected extraConfig entry left no 'extraConfig failed' line in the log"
+    exit 1
+  }
+  echo "  extra-config: the rejected entry was logged, and the gateway serves without it"
+  exit 0
+fi
+
 # --- oidc fixture: sign in through oauth2-proxy against the provider mock (ci/oidc-client.js
 # plays the browser from traefik-public), then ask OpenClaw which identities it has seen: the
 # member who signed in, and not the address alice forged in X-Forwarded-Email. -------------
@@ -173,15 +188,14 @@ oc() {
     openclaw "$@"
 }
 
-# (b) Point OpenClaw at the backend the ONLY supported way — config, not env. Use the exact
-#     form the chart's launch wrapper uses: `openclaw config set --batch-json` takes a JSON
-#     ARRAY of {path, value} objects (not a nested config object).
-cfg='[{"path":"models.providers.ollama.baseUrl","value":"http://mock-ollama:11434"},{"path":"models.providers.ollama.api","value":"ollama"},{"path":"models.providers.ollama.apiKey","value":"test"}]'
-if ! out="$(oc config set --batch-json "$cfg" 2>&1)"; then
-  echo "  FAIL: openclaw config set rejected the ollama provider"
-  printf '%s\n' "$out" | sed 's/^/    /'
+# (b) The provider came from extraConfig at boot (ci/backend-values.yaml): config, not env.
+if ! got="$(oc config get models.providers.ollama.baseUrl 2>&1)" \
+    || ! grep -qF 'http://mock-ollama:11434' <<<"$got"; then
+  echo "  FAIL: extraConfig did not set models.providers.ollama.baseUrl"
+  printf '%s\n' "$got" | sed 's/^/    /'
   exit 1
 fi
+echo "  backend: extraConfig set the ollama provider at boot"
 
 # (c) Trigger OpenClaw to contact the backend (discovery -> GET /api/tags; a one-shot infer
 #     -> /api/chat|/api/generate). Best-effort — the assertion is on what the mock actually
