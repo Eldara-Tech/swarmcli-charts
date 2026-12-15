@@ -205,14 +205,21 @@ its **config** — the `baseUrl` cannot come from env:
 --set backend.network=ai-internal
 ```
 
-```bash
-# 2. inside OpenClaw (Control UI, or exec into the gateway container), set the endpoint.
-#    The CLI goes through the running gateway, so it needs the gateway token:
-cid=$(docker ps -q -f "label=com.docker.swarm.service.name=<release>_gateway")   # on the pinned node
-docker exec "$cid" sh -c \
-  'export OPENCLAW_GATEWAY_TOKEN="$(cat /run/secrets/openclaw_gateway_token)"; openclaw config set --batch-json "$1"' _ \
-  '[{"path":"models.providers.ollama.baseUrl","value":"http://ollama:11434"},{"path":"models.providers.ollama.api","value":"ollama"}]'
+```yaml
+# 2. point OpenClaw at it: extraConfig is applied to OpenClaw's config on every boot
+extraConfig:
+  - path: models.providers.ollama.baseUrl
+    value: http://ollama:11434        # the backend's service name on backend.network, no /v1
+  - path: models.providers.ollama.api
+    value: ollama
+  - path: models.providers.ollama.apiKey
+    value: ollama-local               # any value for a keyless Ollama
 ```
+
+The installed models are then discovered. Pick the default once in the Control UI or with
+`openclaw models set ollama/<model>`, not through `extraConfig`: `config set` refuses a model it
+cannot resolve yet, as while the backend is still starting. An `extraConfig` entry OpenClaw
+rejects is logged as `extraConfig failed` in the task log, and the gateway starts without it.
 
 (Setting only `OLLAMA_API_KEY` via `extraEnv` makes OpenClaw auto-discover from
 `http://127.0.0.1:11434` — localhost *inside* the gateway container — which is not your
@@ -262,6 +269,7 @@ co-located Ollama; use the config `baseUrl` above.)
 | `backend.enabled` | `false` | Join `backend.network` for a network-reachable backend |
 | `backend.network` | `openclaw-backend` | External overlay to join when `backend.enabled` |
 | `extraEnv` | `{}` | Extra env vars OpenClaw reads from its process environment (e.g. a provider API key); not a way to select/point at a backend — see [Wiring a model backend](#wiring-a-model-backend) |
+| `extraConfig` | `[]` | Extra OpenClaw settings as `{path, value}` (`openclaw config set --batch-json` format), applied on every boot after the chart's own keys; a failing entry is logged and skipped |
 | `placement.constraints` | `[]` | Extra scheduling constraints (the data pin comes from `persistence.nodeLabel`) |
 | `resources.limits.memory` | `""` | Swarm deploy memory limit (set `2G`) |
 | `healthcheck.*` | see `values.yaml` | `node fetch()` `/healthz` healthcheck |

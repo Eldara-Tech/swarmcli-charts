@@ -87,6 +87,16 @@ version: "3.9"
 {{- else if and $proxied .Values.trustedProxies }}{{ $batch = append $batch (dict "path" "gateway.trustedProxies" "value" .Values.trustedProxies) }}{{- end }}
 {{- $set := printf "openclaw config set --batch-json '%s'" ($batch | toJson) }}
 {{- $cfg := printf "%s || { echo 'config set failed, running openclaw doctor --fix --non-interactive and retrying' >&2; openclaw doctor --fix --non-interactive; %s; } || { echo 'config set failed, aborting gateway start' >&2; exit 1; }" $set $set }}
+{{- /* extraConfig: the operator's own settings, applied after the chart's keys as a separate,
+       non-fatal batch: a bad entry is logged and the gateway starts without it. The batch sits
+       in single quotes, and compose interpolates "$". */}}
+{{- if .Values.extraConfig }}
+{{-   $extra := .Values.extraConfig | toJson }}
+{{-   if contains "'" $extra }}
+{{-     fail "extraConfig: a value cannot contain a single quote (')." }}
+{{-   end }}
+{{-   $cfg = printf "%s; openclaw config set --batch-json '%s' || echo 'extraConfig failed, starting without it' >&2" $cfg (replace "$" "$$" $extra) }}
+{{- end }}
 {{- $launch := printf "exec openclaw gateway%s --bind %s --port %v" (ternary " --allow-unconfigured" "" .Values.allowUnconfigured) .Values.gatewayBind .Values.service.port }}
 {{- /* token mode: the shared token. oidc mode: the loopback-only maintenance password
        (trusted-proxy auth refuses to start next to a shared token). */}}

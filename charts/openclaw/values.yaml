@@ -199,6 +199,20 @@ backend:
 # https://docs.openclaw.ai/help/environment
 extraEnv: {}
 
+# Extra OpenClaw settings (openclaw.json), for what OpenClaw does not read from the environment,
+# such as a model provider's endpoint. A list of {path, value}, the format of `openclaw config
+# set --batch-json`. The launch wrapper applies it on every boot, after the chart's own gateway.*
+# keys, so a path set here also overrides a change made in the Control UI. A failing entry is
+# logged ("extraConfig failed") and the gateway starts without it. Leave the default model
+# (agents.defaults.model) out: config set refuses a model it cannot resolve, as while the
+# backend is still starting. Pick it once in the Control UI or with `openclaw models set`.
+#   extraConfig:
+#     - path: models.providers.ollama.baseUrl
+#       value: http://ollama_ollama:11434
+#     - path: models.providers.ollama.api
+#       value: ollama
+extraConfig: []
+
 # Extra scheduling constraints, always applied (independent of the persistence pin).
 placement:
   constraints: []

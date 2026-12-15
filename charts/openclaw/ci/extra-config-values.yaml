@@ -1,0 +1,8 @@
+# extra-config fixture: an extraConfig entry OpenClaw rejects (an unknown key) must not keep the
+# gateway from starting. ci/e2e-check.sh asserts the gateway serves and the task log carries
+# the wrapper's "extraConfig failed" line. Ephemeral, so it needs no volume or node pin.
+persistence:
+  enabled: false
+extraConfig:
+  - path: e2eNotAnOpenClawKey
+    value: true
