@@ -194,7 +194,7 @@ fi
 # gateway. A fixture file cannot know the runner's Docker socket group, so upgrade the release
 # with it first. Then the launch wrapper must build the sandbox image, a chat turn's exec (the
 # mock model's tool call) must run in a sandbox container without the socket or a network, and
-# OpenClaw's CLI must list and remove that container. The turn uses the main session, which
+# OpenClaw's CLI must list that container. The turn uses the main session, which
 # mode "non-main" would run in the gateway. Runs `swarmcli charts upgrade` itself, so it needs
 # $SWARMCLI, as scripts/e2e-test.sh exports it. -----------------------------------------
 if [ "$case" = "sandbox" ]; then
@@ -267,17 +267,10 @@ if [ "$case" = "sandbox" ]; then
   if ! grep -qF "${name#/}" <<<"$list"; then
     echo "  FAIL: openclaw sandbox list does not show ${name#/}"; exit 1
   fi
-  oc sandbox recreate --all --force >/dev/null 2>&1 || true
-  for _ in $(seq 1 15); do
-    [ -z "$(docker ps -aq --filter label=openclaw.sandbox=1)" ] && {
-      echo "  sandbox: openclaw sandbox list shows it, and recreate --all removed it"
-      exit 0
-    }
-    sleep 2
-  done
-  echo "  FAIL: openclaw sandbox recreate --all --force left sandbox containers behind"
-  docker ps -a --filter label=openclaw.sandbox=1 | sed 's/^/    /'
-  exit 1
+  # `openclaw sandbox recreate` would be the way to remove it, but it is offline-only: it refuses
+  # while the gateway runs. Teardown removes the container by its label.
+  echo "  sandbox: openclaw sandbox list shows it"
+  exit 0
 fi
 
 [ "$case" = "backend" ] || exit 0
