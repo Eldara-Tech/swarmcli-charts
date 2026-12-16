@@ -157,6 +157,11 @@ are not a security boundary between colleagues.
    oc gateway call users.setRole --params '{"profileId":"<profile id>","role":"administrator"}'
    ```
 
+   A plain `docker exec … openclaw` has no password, so OpenClaw refuses it: "operator role
+   policies require a verified user identity for this authentication method". The chart does
+   not put the password on the CLI's path for you, because agents' own commands would then run
+   as owner too.
+
 **What to know about this mode.**
 - The chart owns `gateway.auth`, `gateway.trustedProxies`, `gateway.publicOrigin` and
   `gateway.roles`, and re-applies them on every boot.

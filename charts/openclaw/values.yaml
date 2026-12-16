@@ -60,7 +60,8 @@ auth:
   #   printf 'S3cr3t' | docker secret create openclaw_gateway_token -
   secretName: openclaw_gateway_token
   # oidc mode: a maintenance password that works ONLY from inside the container (loopback),
-  # e.g. `openclaw gateway call users.setRole` through docker exec. It stands for the
+  # e.g. `openclaw gateway call users.setRole` through docker exec with the password loaded
+  # from the secret (README, "Single sign-on (OIDC)"). It stands for the
   # gateway's owner: never hand it to users. Pre-create it:
   #   openssl rand -hex 32 | tr -d '\n' | docker secret create openclaw_gateway_password -
   passwordSecretName: openclaw_gateway_password
