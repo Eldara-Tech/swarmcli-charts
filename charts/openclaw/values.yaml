@@ -208,9 +208,11 @@ extraEnv: {}
 # backend is still starting. Pick it once in the Control UI or with `openclaw models set`.
 #   extraConfig:
 #     - path: models.providers.ollama.baseUrl
-#       value: http://ollama_ollama:11434
+#       value: http://ollama:11434   # the service's alias, not <stack>_<service>: see README
 #     - path: models.providers.ollama.api
 #       value: ollama
+#     - path: models.providers.ollama.apiKey
+#       value: ollama-local
 extraConfig: []
 
 # Extra scheduling constraints, always applied (independent of the persistence pin).
