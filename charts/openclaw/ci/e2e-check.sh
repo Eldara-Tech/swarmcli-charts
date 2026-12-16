@@ -24,7 +24,8 @@
 # README describes, in two stages: (a) the chart's backend.network actually lets the gateway
 # reach the co-located backend, and (b) once OpenClaw is pointed at it the CORRECT way
 # (config — models.providers.<id>.baseUrl — NOT env), OpenClaw really dials it. This is the
-# regression guard for issue #60 (env vars like OLLAMA_HOST do NOT wire the backend).
+# regression guard for issue #60 (env vars like OLLAMA_HOST do NOT wire the backend). It also
+# checks that the README's `ollama-local` key resolves, so the model is listed as available.
 #
 # The mock Ollama backend, the gateway-token secret and the node label are provisioned by
 # ci/e2e-setup.sh (and removed by ci/e2e-teardown.sh).
@@ -219,6 +220,24 @@ oc models list --provider ollama >/dev/null 2>&1 || true
 oc models list >/dev/null 2>&1 || true
 oc infer model run --model ollama/mockllama:latest \
   --prompt 'reply with ok' >/dev/null 2>&1 || true
+
+# (e) The ollama-local key resolves, so OpenClaw lists the model as available. For a host it
+#     does not treat as local, such as `<stack>_<service>` (an underscore), it lists
+#     "available": null and the Control UI says the credential "could not be resolved".
+avail=""
+for _ in $(seq 1 15); do
+  listed="$(oc models list --provider ollama --json 2>/dev/null || true)"
+  avail="$(sed -n '/^{/,/^}/p' <<<"$listed" | jq -r \
+    '.models[]? | select(.key == "ollama/mockllama:latest") | .available' 2>/dev/null || true)"
+  [ "$avail" = "true" ] && break
+  sleep 2
+done
+if [ "$avail" != "true" ]; then
+  echo "  FAIL: OpenClaw does not list ollama/mockllama:latest as available (${avail:-not listed})"
+  printf '%s\n' "$listed" | sed 's/^/    /'
+  exit 1
+fi
+echo "  backend: the ollama-local key resolves, ollama/mockllama:latest is available"
 
 # (d) Assert the mock recorded an OpenClaw-originated Ollama API call (NOT the /probe above).
 for _ in $(seq 1 15); do

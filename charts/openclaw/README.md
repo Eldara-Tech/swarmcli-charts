@@ -218,8 +218,13 @@ extraConfig:
   - path: models.providers.ollama.api
     value: ollama
   - path: models.providers.ollama.apiKey
-    value: ollama-local               # any value for a keyless Ollama
+    value: ollama-local               # OpenClaw's marker for a keyless local Ollama
 ```
+
+Use the service's short name, which Swarm sets as its alias on the network, not
+`<stack>_<service>` (`ollama`, not `ollama_ollama`). OpenClaw accepts `ollama-local` only for a
+hostname without an underscore. Otherwise chats still work, but Settings → Models
+shows "The configured credential could not be resolved" and no model as available.
 
 The installed models are then discovered. Pick the default once in the Control UI or with
 `openclaw models set ollama/<model>`, not through `extraConfig`: `config set` refuses a model it
