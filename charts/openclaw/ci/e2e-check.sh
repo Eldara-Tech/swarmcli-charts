@@ -152,6 +152,21 @@ if [ "$case" = "oidc" ]; then
     exit 1
   fi
   echo "  oidc: OpenClaw knows alice@example.com, and the forged admin@example.com never reached it"
+  # Without the password, a loopback CLI call has no verified user, and OpenClaw refuses it.
+  if out="$(docker exec "$cid" openclaw users list --json 2>&1)"; then
+    echo "  FAIL: openclaw users list succeeded from loopback without the maintenance password"
+    printf '%s\n' "$out" | sed 's/^/    /'
+    exit 1
+  fi
+  echo "  oidc: without the password the CLI is refused:"
+  grep -m1 -iE 'refus|denied|unauthori|verified user|failed' <<<"$out" | cut -c1-200 | sed 's/^/    /' || true
+  # The password reaches OpenClaw only through the env; a stored gateway.auth.password is
+  # dropped under trusted-proxy auth, so the chart must not set it.
+  logs="$(docker service logs "${release}_gateway" 2>&1 || true)"
+  if grep -qF 'Removed inactive gateway.auth.password' <<<"$logs"; then
+    echo "  FAIL: the chart still sets gateway.auth.password, which OpenClaw drops under trusted-proxy auth"
+    exit 1
+  fi
   exit 0
 fi
 

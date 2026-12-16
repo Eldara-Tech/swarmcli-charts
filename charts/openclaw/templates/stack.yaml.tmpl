@@ -79,7 +79,6 @@ version: "3.9"
 {{-   $batch = append $batch (dict "path" "gateway.publicOrigin" "value" $publicOrigin) }}
 {{-   $batch = append $batch (dict "path" "gateway.trustedProxies" "value" $trusted) }}
 {{-   $batch = append $batch (dict "path" "gateway.auth.mode" "value" "trusted-proxy") }}
-{{-   $batch = append $batch (dict "path" "gateway.auth.password" "value" (dict "source" "env" "provider" "default" "id" "OPENCLAW_GATEWAY_PASSWORD")) }}
 {{-   $batch = append $batch (dict "path" "gateway.auth.trustedProxy" "value" (dict "userHeader" "x-forwarded-email" "requiredHeaders" (list "x-forwarded-user") "deviceAutoApprove" (dict "enabled" true "scopes" $member))) }}
 {{-   $batch = append $batch (dict "path" "gateway.auth.identityScopes" "value" $admins) }}
 {{-   $roles := dict "member" (dict "sessions" (dict "others" "write") "agents" "*" "scopes" $member) "administrator" (dict "sessions" (dict "others" "write") "agents" "*" "scopes" (list "operator.admin")) }}
@@ -99,7 +98,8 @@ version: "3.9"
 {{- end }}
 {{- $launch := printf "exec openclaw gateway%s --bind %s --port %v" (ternary " --allow-unconfigured" "" .Values.allowUnconfigured) .Values.gatewayBind .Values.service.port }}
 {{- /* token mode: the shared token. oidc mode: the loopback-only maintenance password
-       (trusted-proxy auth refuses to start next to a shared token). */}}
+       (trusted-proxy auth refuses to start next to a shared token). OpenClaw reads it from
+       this env only: `config set` drops gateway.auth.password under trusted-proxy auth. */}}
 {{- $secretEnv := ternary "OPENCLAW_GATEWAY_PASSWORD" "OPENCLAW_GATEWAY_TOKEN" $oidc }}
 {{- $secretName := ternary .Values.auth.passwordSecretName .Values.auth.secretName $oidc }}
 {{- $launch = printf "export %s=\"$$(cat /run/secrets/%s)\"; %s; %s" $secretEnv $secretName $cfg $launch }}
