@@ -274,7 +274,7 @@ if [ "$case" = "sandbox" ]; then
 
   # One chat command probes four addresses and prints their HTTP codes; 000 = unreachable.
   peer="$(docker inspect -f '{{(index .NetworkSettings.Networks "openclaw-sandbox").IPAddress}}' openclaw-e2e-peer)"
-  probe="printf NET; for u in https://example.com http://10.200.0.2:8080 http://172.30.250.1:18081 http://$peer:8080; do printf ' %s' \"\$(curl -s -o /dev/null -m 10 -w '%{http_code}' \"\$u\")\"; done"
+  probe="printf NET; for u in https://example.com http://10.200.0.2:8080 http://172.30.250.1:18081 http://$peer:8080; do printf ' %s' \"\$(curl -s -o /dev/null -m 5 -w '%{http_code}' \"\$u\")\"; done"
   turn="$(oc agent --session-key agent:main:net --model ollama/mockllama:latest --timeout 300 \
     --message "RUN: $probe" --json 2>&1 || true)"
   read -r _ web lan node other <<<"$(grep -oE 'NET( [0-9]{3}){4}' <<<"$turn" | sed -n 1p)" || true

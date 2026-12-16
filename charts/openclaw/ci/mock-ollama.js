@@ -28,7 +28,10 @@ function chatReply(body) {
   const exec = names.find((n) => /(^|_)exec$/.test(n));
   if (run && exec) {
     console.log(`MOCK-OLLAMA tool call ${exec}: ${run[1].trim()}`);
-    return { role: 'assistant', content: '', tool_calls: [{ function: { name: exec, arguments: { command: run[1].trim() } } }] };
+    // awaitResults: wait for the command to exit, however long its probes time out, instead of
+    // exec's default 10 s and a "still running" handle.
+    const args = { command: run[1].trim(), awaitResults: true };
+    return { role: 'assistant', content: '', tool_calls: [{ function: { name: exec, arguments: args } }] };
   }
   if (run) console.log(`MOCK-OLLAMA no exec tool offered, only: ${names.join(',')}`);
   return { role: 'assistant', content: 'ok' };
