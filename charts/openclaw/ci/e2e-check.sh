@@ -193,9 +193,10 @@ fi
 # --- sandbox fixture: a chat's commands run in a container of their own, never in the
 # gateway. A fixture file cannot know the runner's Docker socket group, so upgrade the release
 # with it first. Then the launch wrapper must build the sandbox image, a chat turn's exec (the
-# mock model's tool call) must run in a sandbox container without the socket or a network, and
-# OpenClaw's CLI must list that container. The turn uses the main session, which
-# mode "non-main" would run in the gateway. Runs `swarmcli charts upgrade` itself, so it needs
+# mock model's tool call) must run in a sandbox container without the socket, and OpenClaw's
+# CLI must list that container. The turn uses the main session, which mode "non-main" would run
+# in the gateway. Last, a chat on the README's sandbox network must reach the internet but not a
+# LAN host, the node itself or another sandbox (ci/e2e-setup.sh made the network and targets). Runs `swarmcli charts upgrade` itself, so it needs
 # $SWARMCLI, as scripts/e2e-test.sh exports it. -----------------------------------------
 if [ "$case" = "sandbox" ]; then
   SWARMCLI="${SWARMCLI:-swarmcli}"
@@ -259,8 +260,8 @@ if [ "$case" = "sandbox" ]; then
     echo "  FAIL: the sandbox container mounts the Docker socket: $mounts"; exit 1
   fi
   net="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$sbx")"
-  [ "$net" = "none" ] || { echo "  FAIL: the sandbox container has network $net, want none"; exit 1; }
-  echo "  sandbox: it has no Docker socket and no network"
+  [ "$net" = "openclaw-sandbox" ] || { echo "  FAIL: the sandbox container has network $net, want openclaw-sandbox"; exit 1; }
+  echo "  sandbox: it has no Docker socket and is on openclaw-sandbox"
 
   name="$(docker inspect -f '{{.Name}}' "$sbx")"
   list="$(oc sandbox list --json 2>&1 || true)"
@@ -270,6 +271,23 @@ if [ "$case" = "sandbox" ]; then
   # `openclaw sandbox recreate` would be the way to remove it, but it is offline-only: it refuses
   # while the gateway runs. Teardown removes the container by its label.
   echo "  sandbox: openclaw sandbox list shows it"
+
+  # One chat command probes four addresses and prints their HTTP codes; 000 = unreachable.
+  peer="$(docker inspect -f '{{(index .NetworkSettings.Networks "openclaw-sandbox").IPAddress}}' openclaw-e2e-peer)"
+  probe="printf NET; for u in https://example.com http://10.200.0.2:8080 http://172.30.250.1:18081 http://$peer:8080; do printf ' %s' \"\$(curl -s -o /dev/null -m 10 -w '%{http_code}' \"\$u\")\"; done"
+  turn="$(oc agent --session-key agent:main:net --model ollama/mockllama:latest --timeout 300 \
+    --message "RUN: $probe" --json 2>&1 || true)"
+  read -r _ web lan node other <<<"$(grep -oE 'NET( [0-9]{3}){4}' <<<"$turn" | sed -n 1p)" || true
+  if [ -z "${other:-}" ]; then
+    echo "  FAIL: the network probe returned no result"
+    printf '%s\n' "$turn" | tail -30 | sed 's/^/    /'
+    exit 1
+  fi
+  case "$web" in 2??|3??) ;; *) echo "  FAIL: a chat cannot reach https://example.com (HTTP $web)"; exit 1 ;; esac
+  [ "$lan" = "000" ] || { echo "  FAIL: a chat reaches the LAN host 10.200.0.2 (HTTP $lan)"; exit 1; }
+  [ "$node" = "000" ] || { echo "  FAIL: a chat reaches the node's own port (HTTP $node)"; exit 1; }
+  [ "$other" = "000" ] || { echo "  FAIL: a chat reaches another sandbox at $peer (HTTP $other)"; exit 1; }
+  echo "  sandbox: through openclaw-sandbox a chat reaches the internet (HTTP $web), but not a LAN host, the node or another sandbox"
   exit 0
 fi
 

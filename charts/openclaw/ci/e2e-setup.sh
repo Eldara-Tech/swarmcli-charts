@@ -40,6 +40,49 @@ fi
 if [ "$case" = "sandbox" ]; then
   mkdir -p /tmp/openclaw-e2e-sandbox/data
   chmod -R 0777 /tmp/openclaw-e2e-sandbox
+
+  # The README's sandbox network (section "Sandboxed tool execution"), with three things a chat
+  # must not reach through it: a host on a private LAN (a network namespace at 10.200.0.2), a
+  # port on the node itself (a host-network listener) and another sandbox. The firewall rules
+  # need root, so this fixture runs where sudo needs no password, as on CI runners.
+  sudo -n true || { echo "the sandbox fixture applies iptables rules and needs passwordless sudo" >&2; exit 1; }
+  docker network create -d bridge --subnet 172.30.250.0/24 \
+    -o com.docker.network.bridge.name=oc-sandbox \
+    -o com.docker.network.bridge.enable_icc=false openclaw-sandbox >/dev/null
+  srv="require('http').createServer((q, s) => s.end('ok')).listen(Number(process.argv[1]))"
+  sudo -n ip netns add openclaw-e2e-lan
+  sudo -n ip link add oc-e2e-lan type veth peer name oc-e2e-lan-ns
+  sudo -n ip link set oc-e2e-lan-ns netns openclaw-e2e-lan
+  sudo -n ip addr add 10.200.0.1/24 dev oc-e2e-lan
+  sudo -n ip link set oc-e2e-lan up
+  sudo -n ip netns exec openclaw-e2e-lan ip addr add 10.200.0.2/24 dev oc-e2e-lan-ns
+  sudo -n ip netns exec openclaw-e2e-lan ip link set oc-e2e-lan-ns up
+  sudo -n nohup ip netns exec openclaw-e2e-lan "$(command -v node)" -e "$srv" 8080 >/dev/null 2>&1 &
+  docker run -d --name openclaw-e2e-hostport --network host node:22-alpine node -e "$srv" 18081 >/dev/null
+  docker run -d --name openclaw-e2e-peer --network openclaw-sandbox node:22-alpine node -e "$srv" 8080 >/dev/null
+
+  # Control: before the rules, the LAN host and the node's port answer on this network, so
+  # the check's "unreachable" is the rules' doing. (Sandboxes cannot reach each other even
+  # without them: that is the network's enable_icc=false.)
+  if ! docker run --rm --network openclaw-sandbox node:22-alpine node -e "
+      const urls = process.argv.slice(1);
+      (async () => {
+        for (let i = 0; i < 20; i++) {
+          const ok = await Promise.all(urls.map((u) => fetch(u, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false)));
+          if (ok.every(Boolean)) process.exit(0);
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        process.exit(1);
+      })();" http://10.200.0.2:8080 http://172.30.250.1:18081; then
+    echo "the LAN host or the node's port is unreachable even without the firewall rules" >&2
+    exit 1
+  fi
+
+  # The README's rules, verbatim, without node addresses: a single-node swarm has no other node.
+  sudo -n iptables -I INPUT -i oc-sandbox -j DROP
+  for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10; do
+    sudo -n iptables -I DOCKER-USER -i oc-sandbox -d "$net" -j DROP
+  done
 fi
 
 # --- backend and sandbox fixtures: a co-located mock Ollama on its own overlay --------

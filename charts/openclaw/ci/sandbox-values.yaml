@@ -3,7 +3,8 @@
 # answers "RUN: <command>" with an exec tool call, so ci/e2e-check.sh runs a command through a
 # real chat turn and checks which container ran it. A fixture file cannot know the runner's
 # Docker socket group, so the check first upgrades the release with it; the dockerGid here only
-# has to render.
+# has to render. The sandboxes join openclaw-sandbox, the network ci/e2e-setup.sh creates with
+# the README's firewall rules, and the check tests what a chat can reach through it.
 persistence:
   dataPath: /tmp/openclaw-e2e-sandbox/data
 sandbox:
@@ -19,3 +20,5 @@ extraConfig:
     value: ollama
   - path: models.providers.ollama.apiKey
     value: ollama-local
+  - path: agents.defaults.sandbox.docker.network
+    value: openclaw-sandbox

@@ -275,7 +275,7 @@ extraConfig:
   - path: agents.defaults.sandbox.prune.idleHours
     value: 1
   - path: agents.defaults.sandbox.docker.network   # default none: no network at all
-    value: openclaw-sandbox                        # a bridge network you created on that node
+    value: openclaw-sandbox                        # see "Internet access" below
 ```
 
 **Security.** Read this before enabling it:
@@ -288,9 +288,33 @@ extraConfig:
 - The sandbox containers never get the socket or the gateway's environment, but a sandbox is a
   container, not a VM: escaping it is root on the node.
 - With a network, anything a chat reads can carry instructions that make it send out what the
-  chat holds, or reach whatever trusts the node's address. If chats need the internet, give them
-  a bridge network of their own, with firewall rules that drop its traffic to private ranges,
-  to the swarm's nodes and to the node itself.
+  chat holds, or reach whatever trusts the node's address. See "Internet access" below.
+
+**Internet access.** If chats need the internet, give them a bridge network of their own on the
+gateway's node that reaches the internet but not private addresses, the swarm's other nodes, the
+node itself or other sandboxes. As root on that node:
+
+```sh
+docker network create -d bridge --subnet 172.30.250.0/24 \
+  -o com.docker.network.bridge.name=oc-sandbox \
+  -o com.docker.network.bridge.enable_icc=false openclaw-sandbox
+iptables -I INPUT -i oc-sandbox -j DROP
+for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10 \
+           <each other swarm node's address>; do
+  iptables -I DOCKER-USER -i oc-sandbox -d "$net" -j DROP
+done
+```
+
+Then set `agents.defaults.sandbox.docker.network: openclaw-sandbox` as above.
+- `enable_icc=false` keeps sandboxes apart.
+- The `INPUT` rule keeps them off the node's own ports.
+- The `DOCKER-USER` rules keep them off private ranges and the other nodes. This includes
+  published ports, which Docker forwards to private container addresses.
+- The rules need Docker's iptables integration, which provides the `DOCKER-USER` chain. Docker
+  28 and newer query the node's DNS servers from the node itself, so names still resolve.
+- iptables rules are lost on reboot, so persist them, for example with `iptables-persistent`.
+- The `sandbox` e2e applies these exact commands and checks that a chat reaches the internet but
+  not a LAN host, the node or another sandbox.
 
 **Moving from a named volume.** Scale the gateway to 0, copy the volume's content into
 `dataPath` (`rsync -a "$(docker volume inspect -f '{{.Mountpoint}}' <stack>_openclaw-data)/"

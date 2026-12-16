@@ -27,6 +27,17 @@ if [ "$case" = "sandbox" ]; then
   done
   docker image rm openclaw-sandbox:trixie-slim >/dev/null 2>&1 || true
   rm -rf /tmp/openclaw-e2e-sandbox >/dev/null 2>&1 || true
+  # The network, its firewall rules and the reachability targets ci/e2e-setup.sh made.
+  docker rm -f openclaw-e2e-hostport openclaw-e2e-peer >/dev/null 2>&1 || true
+  if sudo -n true 2>/dev/null; then
+    while sudo -n iptables -D INPUT -i oc-sandbox -j DROP 2>/dev/null; do :; done
+    for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10; do
+      while sudo -n iptables -D DOCKER-USER -i oc-sandbox -d "$net" -j DROP 2>/dev/null; do :; done
+    done
+    for pid in $(sudo -n ip netns pids openclaw-e2e-lan 2>/dev/null); do sudo -n kill "$pid" 2>/dev/null; done
+    sudo -n ip netns del openclaw-e2e-lan >/dev/null 2>&1 || true
+  fi
+  docker network rm openclaw-sandbox >/dev/null 2>&1 || true
 fi
 
 if [ "$case" = "backend" ] || [ "$case" = "sandbox" ]; then
