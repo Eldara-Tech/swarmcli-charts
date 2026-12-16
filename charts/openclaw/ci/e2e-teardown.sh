@@ -18,7 +18,18 @@ if [ "$case" = "edge" ]; then
   edge_down
 fi
 
-if [ "$case" = "backend" ]; then
+if [ "$case" = "sandbox" ]; then
+  # Sandbox containers outlive the gateway. Remove only those mounting this fixture's data
+  # directory, and the image the launch wrapper built, so every run proves it builds it.
+  for c in $(docker ps -aq --filter label=openclaw.sandbox=1 2>/dev/null); do
+    docker inspect -f '{{range .Mounts}}{{.Source}} {{end}}' "$c" 2>/dev/null \
+      | grep -F /tmp/openclaw-e2e-sandbox/ >/dev/null && docker rm -f "$c" >/dev/null 2>&1
+  done
+  docker image rm openclaw-sandbox:trixie-slim >/dev/null 2>&1 || true
+  rm -rf /tmp/openclaw-e2e-sandbox >/dev/null 2>&1 || true
+fi
+
+if [ "$case" = "backend" ] || [ "$case" = "sandbox" ]; then
   docker service rm mock-ollama >/dev/null 2>&1 || true
   docker config rm mock-ollama-js >/dev/null 2>&1 || true
   # The overlay can linger "in use" for a moment after the services detach; retry a few.

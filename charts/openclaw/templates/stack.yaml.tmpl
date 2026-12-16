@@ -6,6 +6,14 @@
 {{- if and .Values.persistence.enabled (not .Values.persistence.authPath) (contains "/" .Values.persistence.authVolume) -}}
 {{- fail "persistence.authVolume is a Docker named-volume name and cannot contain '/'. To store the auth keys under a host directory, set persistence.authPath instead." -}}
 {{- end -}}
+{{- if .Values.sandbox.enabled -}}
+{{-   if not (and .Values.persistence.enabled .Values.persistence.dataPath) -}}
+{{-     fail "sandbox.enabled needs persistence.enabled and persistence.dataPath: OpenClaw mounts each sandbox's workspace from the data directory, and Docker cannot mount that from a named volume." -}}
+{{-   end -}}
+{{-   if not (regexMatch "^[0-9]+$" (toString .Values.sandbox.dockerGid)) -}}
+{{-     fail "sandbox.dockerGid must be the number of the group that owns the node's Docker socket (stat -c %g /var/run/docker.sock on that node)." -}}
+{{-   end -}}
+{{- end -}}
 version: "3.9"
 
 {{- /* Exposure mode drives networks, ports, labels and the public scheme. */}}
@@ -81,9 +89,21 @@ version: "3.9"
 {{-   $batch = append $batch (dict "path" "gateway.auth.mode" "value" "trusted-proxy") }}
 {{-   $batch = append $batch (dict "path" "gateway.auth.trustedProxy" "value" (dict "userHeader" "x-forwarded-email" "requiredHeaders" (list "x-forwarded-user") "deviceAutoApprove" (dict "enabled" true "scopes" $member))) }}
 {{-   $batch = append $batch (dict "path" "gateway.auth.identityScopes" "value" $admins) }}
-{{-   $roles := dict "member" (dict "sessions" (dict "others" "write") "agents" "*" "scopes" $member) "administrator" (dict "sessions" (dict "others" "write") "agents" "*" "scopes" (list "operator.admin")) }}
+{{-   $memberRole := dict "sessions" (dict "others" "write") "agents" "*" "scopes" $member }}
+{{-   $adminRole := dict "sessions" (dict "others" "write") "agents" "*" "scopes" (list "operator.admin") }}
+{{- /*   With the sandbox, no one signed in can run a chat outside it, administrators included. */}}
+{{-   if .Values.sandbox.enabled }}{{ $_ := set $memberRole "sandbox" "required" }}{{ $_ := set $adminRole "sandbox" "required" }}{{- end }}
+{{-   $roles := dict "member" $memberRole "administrator" $adminRole }}
 {{-   $batch = append $batch (dict "path" "gateway.roles" "value" (dict "default" "member" "definitions" $roles)) }}
 {{- else if and $proxied .Values.trustedProxies }}{{ $batch = append $batch (dict "path" "gateway.trustedProxies" "value" .Values.trustedProxies) }}{{- end }}
+{{- /* sandbox: every chat, the main one included, runs its commands in a container of its own,
+       and no command may leave it on request (elevated). Part of the fatal chart batch. */}}
+{{- if .Values.sandbox.enabled }}
+{{-   $batch = append $batch (dict "path" "agents.defaults.sandbox.mode" "value" "all") }}
+{{-   $batch = append $batch (dict "path" "agents.defaults.sandbox.backend" "value" "docker") }}
+{{-   $batch = append $batch (dict "path" "agents.defaults.sandbox.scope" "value" "session") }}
+{{-   $batch = append $batch (dict "path" "tools.elevated.enabled" "value" false) }}
+{{- end }}
 {{- $set := printf "openclaw config set --batch-json '%s'" ($batch | toJson) }}
 {{- $cfg := printf "%s || { echo 'config set failed, running openclaw doctor --fix --non-interactive and retrying' >&2; openclaw doctor --fix --non-interactive; %s; } || { echo 'config set failed, aborting gateway start' >&2; exit 1; }" $set $set }}
 {{- /* extraConfig: the operator's own settings, applied after the chart's keys as a separate,
@@ -97,6 +117,13 @@ version: "3.9"
 {{-   $cfg = printf "%s; openclaw config set --batch-json '%s' || echo 'extraConfig failed, starting without it' >&2" $cfg (replace "$" "$$" $extra) }}
 {{- end }}
 {{- $launch := printf "exec openclaw gateway%s --bind %s --port %v" (ternary " --allow-unconfigured" "" .Values.allowUnconfigured) .Values.gatewayBind .Values.service.port }}
+{{- /* sandbox: OpenClaw does not build its sandbox image, and a chat's command fails without it.
+       Build it in the background when it is missing: in the foreground the build could outlast
+       the healthcheck's start period. */}}
+{{- if .Values.sandbox.enabled }}
+{{-   $build := "{ docker image inspect openclaw-sandbox:trixie-slim >/dev/null 2>&1 || { echo 'sandbox image openclaw-sandbox:trixie-slim missing, building it in the background' >&2; /app/scripts/sandbox-image-build.sh >/tmp/sandbox-image-build.log 2>&1 && echo 'sandbox image built' >&2 || { echo 'sandbox image build failed:' >&2; tail -20 /tmp/sandbox-image-build.log >&2; }; }; } &" }}
+{{-   $launch = printf "%s %s" $build $launch }}
+{{- end }}
 {{- /* token mode: the shared token. oidc mode: the loopback-only maintenance password
        (trusted-proxy auth refuses to start next to a shared token). OpenClaw reads it from
        this env only: `config set` drops gateway.auth.password under trusted-proxy auth. */}}
@@ -108,6 +135,10 @@ services:
 
   gateway:
     image: {{ .Values.image.repository }}:{{ if .Values.image.tag }}{{ .Values.image.tag }}{{ else }}{{ .Chart.AppVersion }}{{ end }}
+{{- if .Values.sandbox.enabled }}
+    # The image's node user, in the group that owns the Docker socket.
+    user: "1000:{{ .Values.sandbox.dockerGid }}"
+{{- end }}
 
 {{- if $nets }}
     networks:
@@ -128,6 +159,11 @@ services:
     volumes:
       - {{ .Values.persistence.dataPath | default .Values.persistence.dataVolume }}:/home/node/.openclaw
       - {{ .Values.persistence.authPath | default .Values.persistence.authVolume }}:/home/node/.config/openclaw
+{{- if .Values.sandbox.enabled }}
+      - {{ .Values.sandbox.socketPath }}:/var/run/docker.sock
+      - {{ .Values.sandbox.dockerCliPath }}:/usr/local/bin/docker:ro
+      - {{ .Values.sandbox.cliPluginsPath }}:/usr/libexec/docker/cli-plugins:ro
+{{- end }}
 {{- end }}
 
     secrets:

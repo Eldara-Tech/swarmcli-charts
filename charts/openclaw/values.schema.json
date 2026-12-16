@@ -132,6 +132,16 @@
       "type": "object",
       "additionalProperties": { "type": "string" }
     },
+    "sandbox": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "dockerGid": { "type": ["integer", "string"] },
+        "socketPath": { "type": "string" },
+        "dockerCliPath": { "type": "string" },
+        "cliPluginsPath": { "type": "string" }
+      }
+    },
     "placement": {
       "type": "object",
       "properties": {

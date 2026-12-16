@@ -235,6 +235,74 @@ rejects is logged as `extraConfig failed` in the task log, and the gateway start
 `http://127.0.0.1:11434` — localhost *inside* the gateway container — which is not your
 co-located Ollama; use the config `baseUrl` above.)
 
+## Sandboxed tool execution
+
+With `sandbox.enabled`, each chat runs its commands (`exec` and the file tools) in a throwaway
+container of its own, OpenClaw's [Docker sandbox](https://docs.openclaw.ai/gateway/sandboxing),
+instead of inside the gateway. The gateway starts these containers on its own node through the
+node's Docker socket. They are plain containers, not Swarm services, with no network and a
+read-only root by default, and OpenClaw removes them after 24 hours idle.
+
+```yaml
+persistence:
+  dataPath: /srv/openclaw/data   # owned by uid 1000
+sandbox:
+  enabled: true
+  dockerGid: 999                 # stat -c %g /var/run/docker.sock, on the gateway's node
+```
+
+`persistence.dataPath` is required: OpenClaw mounts each sandbox's workspace from the data
+directory, and Docker cannot mount that from a named volume. The chart then:
+- runs the gateway as `1000:<dockerGid>` and binds the node's socket, `docker` CLI and CLI
+  plugin directory (`sandbox.socketPath`, `dockerCliPath`, `cliPluginsPath`), because the image
+  has no CLI of its own;
+- sets, on every boot, sandbox mode `all` (the main chat too), backend `docker`, scope `session`
+  (one container per chat) and `tools.elevated.enabled: false`, so no command leaves the sandbox
+  on request. In oidc mode both roles get `sandbox: "required"`, so no one who signs in can run
+  a chat outside it, administrators included;
+- builds OpenClaw's sandbox image, `openclaw-sandbox:trixie-slim`, in the background on boot
+  when the node lacks it; it is not published. Until it is built, a chat's commands fail rather
+  than run in the gateway. A custom `agents.defaults.sandbox.docker.image` is not built for you.
+
+Network, limits and lifetime are OpenClaw settings, so they go in `extraConfig`:
+
+```yaml
+extraConfig:
+  - path: agents.defaults.sandbox.docker.memory
+    value: 4g
+  - path: agents.defaults.sandbox.docker.cpus
+    value: 2
+  - path: agents.defaults.sandbox.prune.idleHours
+    value: 1
+  - path: agents.defaults.sandbox.docker.network   # default none: no network at all
+    value: openclaw-sandbox                        # a bridge network you created on that node
+```
+
+**Security.** Read this before enabling it:
+- **Whoever administers OpenClaw is root on that node.** The gateway holds the Docker socket.
+  An `operator.admin` can change the config live, switch the sandbox off and run a command in
+  the gateway; the chart re-applies its keys only on the next boot. In token mode the token
+  holder can do the same.
+- **Never on a manager**, where the socket controls the whole swarm. Pin the gateway to a
+  worker you trust with it (`persistence.nodeLabel` pins it already).
+- The sandbox containers never get the socket or the gateway's environment, but a sandbox is a
+  container, not a VM: escaping it is root on the node.
+- With a network, anything a chat reads can carry instructions that make it send out what the
+  chat holds, or reach whatever trusts the node's address. If chats need the internet, give them
+  a bridge network of their own, with firewall rules that drop its traffic to private ranges,
+  to the swarm's nodes and to the node itself.
+
+**Moving from a named volume.** Scale the gateway to 0, copy the volume's content into
+`dataPath` (`rsync -a "$(docker volume inspect -f '{{.Mountpoint}}' <stack>_openclaw-data)/"
+<dataPath>/`, as root on the node), then upgrade.
+
+**Turning it off.** `sandbox.enabled: false` alone leaves sandbox mode `all` in `openclaw.json`,
+and without the socket every chat's command then fails. Also set
+`agents.defaults.sandbox.mode` to `off` with `extraConfig` or `openclaw config set`.
+
+**swarmcli-cd.** The application's `allow.hostPaths` must list `dataPath`, `socketPath`,
+`dockerCliPath` and `cliPluginsPath`.
+
 ## Values
 
 | Key | Default | Description |
@@ -280,6 +348,9 @@ co-located Ollama; use the config `baseUrl` above.)
 | `backend.network` | `openclaw-backend` | External overlay to join when `backend.enabled` |
 | `extraEnv` | `{}` | Extra env vars OpenClaw reads from its process environment (e.g. a provider API key); not a way to select/point at a backend — see [Wiring a model backend](#wiring-a-model-backend) |
 | `extraConfig` | `[]` | Extra OpenClaw settings as `{path, value}` (`openclaw config set --batch-json` format), applied on every boot after the chart's own keys; a failing entry is logged and skipped |
+| `sandbox.enabled` | `false` | Run each chat's commands in a container of its own through the node's Docker socket; needs `persistence.dataPath`, see [Sandboxed tool execution](#sandboxed-tool-execution) |
+| `sandbox.dockerGid` | `""` | Group owning the node's Docker socket (`stat -c %g /var/run/docker.sock`); required when enabled |
+| `sandbox.socketPath` / `.dockerCliPath` / `.cliPluginsPath` | `/var/run/docker.sock` / `/usr/bin/docker` / `/usr/libexec/docker/cli-plugins` | The node's Docker socket, CLI and CLI plugin directory, bound into the gateway |
 | `placement.constraints` | `[]` | Extra scheduling constraints (the data pin comes from `persistence.nodeLabel`) |
 | `resources.limits.memory` | `""` | Swarm deploy memory limit (set `2G`) |
 | `healthcheck.*` | see `values.yaml` | `node fetch()` `/healthz` healthcheck |
@@ -306,7 +377,9 @@ non-root `node` user; the chart adds no `docker.sock`, `privileged`, host networ
 `cap_add`. The only host-filesystem access is the **opt-in** `persistence.dataPath` /
 `authPath` (bind-mounting operator-chosen host directories); it is off by default and
 acknowledged via `annotations: { swarmcli-charts/allow: "host-mount" }` in `Chart.yaml`,
-so the security scan flags it only when you configure a host path.
+so the security scan flags it only when you configure a host path. The equally opt-in
+`sandbox.enabled` binds the node's Docker socket (acknowledged as `docker-socket`); see
+[Sandboxed tool execution](#sandboxed-tool-execution).
 
 ### Why `healthcheck.monitor` exists
 

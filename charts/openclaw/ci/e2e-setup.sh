@@ -35,8 +35,15 @@ if [ "$case" = "host-path" ]; then
   chmod -R 0777 /tmp/openclaw-e2e
 fi
 
-# --- backend fixture only: a co-located mock Ollama on its own overlay ---------------
-if [ "$case" = "backend" ]; then
+# --- sandbox fixture only: the data directory, a host path because OpenClaw mounts each
+# sandbox's workspace from it (path matches ci/sandbox-values.yaml) -------------------
+if [ "$case" = "sandbox" ]; then
+  mkdir -p /tmp/openclaw-e2e-sandbox/data
+  chmod -R 0777 /tmp/openclaw-e2e-sandbox
+fi
+
+# --- backend and sandbox fixtures: a co-located mock Ollama on its own overlay --------
+if [ "$case" = "backend" ] || [ "$case" = "sandbox" ]; then
   docker network create --driver overlay --attachable ai-internal >/dev/null 2>&1 || true
 
   # Ship the mock server as a swarm config (no image build needed) and run it on a stock

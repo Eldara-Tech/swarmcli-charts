@@ -216,6 +216,23 @@ extraEnv: {}
 #       value: ollama-local
 extraConfig: []
 
+# Run each chat's commands in a throwaway container of its own, on the gateway's node
+# (OpenClaw's Docker sandbox, agents.defaults.sandbox mode "all"), instead of in the gateway.
+# The gateway then holds the node's Docker socket, so whoever administers OpenClaw is root on
+# that node. Read the README's "Sandboxed tool execution" first, and never run it on a manager.
+# Needs persistence.enabled with persistence.dataPath: OpenClaw mounts each sandbox's workspace
+# from the data directory, and Docker cannot mount that from a named volume.
+sandbox:
+  enabled: false
+  # Group that owns the node's Docker socket: `stat -c %g /var/run/docker.sock` on that node.
+  # The gateway runs as 1000:<dockerGid>, because compose has no group_add.
+  dockerGid: ""
+  socketPath: /var/run/docker.sock
+  # The node's Docker CLI and its plugin directory, bound read-only: the image has no CLI, and
+  # the sandbox image's Dockerfile needs BuildKit, so building it needs the buildx plugin.
+  dockerCliPath: /usr/bin/docker
+  cliPluginsPath: /usr/libexec/docker/cli-plugins
+
 # Extra scheduling constraints, always applied (independent of the persistence pin).
 placement:
   constraints: []

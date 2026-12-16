@@ -22,6 +22,11 @@ include:
   # stands up. ci/e2e-check.sh signs in as a member and an outsider through oauth2-proxy and
   # checks the gateway is reachable only that way and records the right identity.
   - { chart: openclaw,      name: "openclaw oidc",    cases: "oidc",                                                  timeout: 10m }
+  # openclaw sandbox, a job of its own: it builds OpenClaw's sandbox image through the runner's
+  # Docker socket. ci/e2e-check.sh upgrades the release to the runner's socket group, runs a
+  # command through a chat turn (the mock model's exec tool call) and checks it ran in a sandbox
+  # container, not in the gateway.
+  - { chart: openclaw,      name: "openclaw sandbox", cases: "sandbox",                                               timeout: 10m }
   # airbyte: mock (oauth2-proxy, on the chart's bundled RustFS), noauth (auth.mode none behind
   # the traefik edge's basic auth) and login (Airbyte's own login through the edge), both on an
   # external S3 (SeaweedFS), against the throwaway PostgreSQL, S3 and OIDC mock its

@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+#
+# Render-time assertions for the openclaw chart, run by scripts/test-charts.sh after a fixture
+# renders + validates:  $1 = rendered stack file   $2 = fixture case name
+# Exit 0 = OK, non-zero = fail.
+#
+# sandbox.enabled hands the gateway the node's Docker socket, so the keys that keep every chat's
+# commands in a sandbox container must come with it: they sit in the chart's own, fatal config
+# batch (the first --batch-json), and in oidc mode both roles require the sandbox. Every other
+# fixture must render no socket, no user override and none of those keys.
+set -euo pipefail
+
+out="$1"
+case="${2:-}"
+
+afail=0
+bad() { echo "  FAIL($case): $1"; afail=1; }
+
+launch="$(yq -r '.services.gateway.command[2]' "$out")"
+batch="$(grep -o "\-\-batch-json '[^']*'" <<<"$launch" | sed -n "1s/^--batch-json '\(.*\)'$/\1/p")"
+key() { jq -c --arg p "$1" '.[] | select(.path == $p) | .value' <<<"$batch"; }
+vols="$(yq -r '.services.gateway.volumes // [] | .[]' "$out")"
+
+case "$case" in
+  sandbox|oidc-sandbox)
+    [ "$(yq -r '.services.gateway.user' "$out")" = "1000:999" ] || bad "the gateway does not run as 1000:<sandbox.dockerGid>"
+    for v in /var/run/docker.sock:/var/run/docker.sock /usr/bin/docker:/usr/local/bin/docker:ro \
+        /usr/libexec/docker/cli-plugins:/usr/libexec/docker/cli-plugins:ro; do
+      grep -qxF "$v" <<<"$vols" || bad "the gateway lacks the bind $v"
+    done
+    [ "$(key agents.defaults.sandbox.mode)" = '"all"' ] || bad "the chart batch does not set sandbox mode all"
+    [ "$(key agents.defaults.sandbox.backend)" = '"docker"' ] || bad "the chart batch does not set the docker backend"
+    [ "$(key agents.defaults.sandbox.scope)" = '"session"' ] || bad "the chart batch does not set scope session"
+    [ "$(key tools.elevated.enabled)" = 'false' ] || bad "the chart batch does not turn elevated off"
+    grep -qF '/app/scripts/sandbox-image-build.sh' <<<"$launch" || bad "the launch wrapper does not build the sandbox image"
+    if [ "$case" = "oidc-sandbox" ]; then
+      for r in member administrator; do
+        [ "$(key gateway.roles | jq -r --arg r "$r" '.definitions[$r].sandbox')" = "required" ] \
+          || bad "the $r role does not require the sandbox"
+      done
+    fi
+    ;;
+  *)
+    grep -qF 'docker.sock' <<<"$vols" && bad "the gateway binds the Docker socket without sandbox.enabled"
+    [ "$(yq -r '.services.gateway.user // "none"' "$out")" = "none" ] || bad "the gateway sets a user without sandbox.enabled"
+    [ -z "$(key agents.defaults.sandbox.mode)" ] || bad "the chart batch sets a sandbox mode without sandbox.enabled"
+    ;;
+esac
+
+exit "$afail"

@@ -61,6 +61,15 @@ wait_healthz() {
 }
 wait_healthz
 
+# The CLI goes through the running gateway, which requires its token; `docker exec` does not
+# inherit the launch wrapper's OPENCLAW_GATEWAY_TOKEN, so load it from the secret as the
+# README tells operators to.
+oc() {
+  docker exec "$cid" sh -c \
+    'export OPENCLAW_GATEWAY_TOKEN="$(cat /run/secrets/openclaw_gateway_token)"; exec openclaw "$@"' \
+    openclaw "$@"
+}
+
 # --- upgrade fixture: the release runs the fixture's older image (ci/upgrade-values.yaml),
 # whose config writes left meta.lastTouchedAt in openclaw.json. Upgrade it in place to the
 # chart's appVersion, which retired that key, and prove the gateway serves again because the
@@ -181,6 +190,96 @@ if [ "$case" = "edge" ]; then
   exit 0
 fi
 
+# --- sandbox fixture: a chat's commands run in a container of their own, never in the
+# gateway. A fixture file cannot know the runner's Docker socket group, so upgrade the release
+# with it first. Then the launch wrapper must build the sandbox image, a chat turn's exec (the
+# mock model's tool call) must run in a sandbox container without the socket or a network, and
+# OpenClaw's CLI must list and remove that container. The turn uses the main session, which
+# mode "non-main" would run in the gateway. Runs `swarmcli charts upgrade` itself, so it needs
+# $SWARMCLI, as scripts/e2e-test.sh exports it. -----------------------------------------
+if [ "$case" = "sandbox" ]; then
+  SWARMCLI="${SWARMCLI:-swarmcli}"
+  chart="$(cd "$2" && pwd)"
+  svc="${release}_gateway"
+  image="$(docker service inspect -f '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "$svc")"
+  gid="$(docker run --rm --entrypoint stat -v /var/run/docker.sock:/docker.sock "$image" -c %g /docker.sock)"
+  extra="$(mktemp)"
+  trap 'rm -f "$extra"' EXIT
+  printf 'sandbox:\n  dockerGid: %s\n' "$gid" >"$extra"
+  if ! out="$("$SWARMCLI" charts upgrade "$release" "$chart" -f "$chart/ci/sandbox-values.yaml" \
+      -f "$extra" --wait --timeout 10m 2>&1)"; then
+    echo "  FAIL: the upgrade to the runner's Docker group $gid did not roll out"
+    printf '%s\n' "$out" | sed 's/^/    /'
+    exit 1
+  fi
+  wait_healthz
+  echo "  sandbox: the gateway runs as $(docker inspect -f '{{.Config.User}}' "$cid")"
+
+  built=0
+  for _ in $(seq 1 60); do
+    docker image inspect openclaw-sandbox:trixie-slim >/dev/null 2>&1 && { built=1; break; }
+    sleep 5
+  done
+  if [ "$built" -ne 1 ]; then
+    echo "  FAIL: the launch wrapper did not build openclaw-sandbox:trixie-slim within 5 minutes"
+    docker logs "$cid" 2>&1 | grep -iA20 'sandbox image' | sed 's/^/    /' || true
+    exit 1
+  fi
+  echo "  sandbox: the launch wrapper built openclaw-sandbox:trixie-slim"
+
+  explain="$(oc sandbox explain --json 2>&1 || true)"
+  if ! sed -n '/^{/,/^}/p' <<<"$explain" | jq -e \
+      '.sandbox.mode == "all" and .sandbox.backend == "docker" and .sandbox.sessionIsSandboxed' >/dev/null; then
+    echo "  FAIL: openclaw sandbox explain does not report mode all on the docker backend"
+    printf '%s\n' "$explain" | sed -n 1,30p | sed 's/^/    /'
+    exit 1
+  fi
+  echo "  sandbox: OpenClaw reports mode all on the docker backend"
+
+  turn="$(oc agent --session-key agent:main:main --model ollama/mockllama:latest --timeout 300 \
+    --message 'RUN: cat /etc/hostname' --json 2>&1 || true)"
+  sbx="$(docker ps -q --filter label=openclaw.sandbox=1 | sed -n 1p)"
+  if [ -z "$sbx" ]; then
+    echo "  FAIL: the chat turn started no sandbox container"
+    printf '%s\n' "$turn" | tail -30 | sed 's/^/    /'
+    docker service logs mock-ollama 2>&1 | tail -20 | sed 's/^/    /' || true
+    exit 1
+  fi
+  result="$(grep -oE 'TOOL-RESULT<<[^>]*' <<<"$turn" || true)"
+  host="$(docker inspect -f '{{.Config.Hostname}}' "$sbx")"
+  gwhost="$(docker inspect -f '{{.Config.Hostname}}' "$cid")"
+  if [[ "$result" != *"$host"* || "$result" == *"$gwhost"* ]]; then
+    echo "  FAIL: exec did not run in the sandbox container $host (gateway: $gwhost); the model saw: ${result:-nothing}"
+    printf '%s\n' "$turn" | tail -30 | sed 's/^/    /'
+    exit 1
+  fi
+  echo "  sandbox: the chat's exec ran in sandbox container $host, not in the gateway"
+  mounts="$(docker inspect -f '{{range .Mounts}}{{.Source}} {{end}}' "$sbx")"
+  if grep -qF docker.sock <<<"$mounts"; then
+    echo "  FAIL: the sandbox container mounts the Docker socket: $mounts"; exit 1
+  fi
+  net="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$sbx")"
+  [ "$net" = "none" ] || { echo "  FAIL: the sandbox container has network $net, want none"; exit 1; }
+  echo "  sandbox: it has no Docker socket and no network"
+
+  name="$(docker inspect -f '{{.Name}}' "$sbx")"
+  list="$(oc sandbox list --json 2>&1 || true)"
+  if ! grep -qF "${name#/}" <<<"$list"; then
+    echo "  FAIL: openclaw sandbox list does not show ${name#/}"; exit 1
+  fi
+  oc sandbox recreate --all --force >/dev/null 2>&1 || true
+  for _ in $(seq 1 15); do
+    [ -z "$(docker ps -aq --filter label=openclaw.sandbox=1)" ] && {
+      echo "  sandbox: openclaw sandbox list shows it, and recreate --all removed it"
+      exit 0
+    }
+    sleep 2
+  done
+  echo "  FAIL: openclaw sandbox recreate --all --force left sandbox containers behind"
+  docker ps -a --filter label=openclaw.sandbox=1 | sed 's/^/    /'
+  exit 1
+fi
+
 [ "$case" = "backend" ] || exit 0
 
 # --- backend fixture: prove the gateway reaches the co-located backend ----------------
@@ -194,15 +293,6 @@ if ! docker exec "$cid" node -e \
   exit 1
 fi
 echo "  backend: gateway reaches mock-ollama over ai-internal"
-
-# The CLI goes through the running gateway, which requires its token; `docker exec` does not
-# inherit the launch wrapper's OPENCLAW_GATEWAY_TOKEN, so load it from the secret as the
-# README tells operators to.
-oc() {
-  docker exec "$cid" sh -c \
-    'export OPENCLAW_GATEWAY_TOKEN="$(cat /run/secrets/openclaw_gateway_token)"; exec openclaw "$@"' \
-    openclaw "$@"
-}
 
 # (b) The provider came from extraConfig at boot (ci/backend-values.yaml): config, not env.
 if ! got="$(oc config get models.providers.ollama.baseUrl 2>&1)" \
