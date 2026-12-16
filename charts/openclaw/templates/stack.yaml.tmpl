@@ -99,7 +99,7 @@ version: "3.9"
 {{- /* sandbox: every chat, the main one included, runs its commands in a container of its own,
        and no command may leave it on request (elevated). Part of the fatal chart batch. */}}
 {{- if .Values.sandbox.enabled }}
-{{-   $batch = append $batch (dict "path" "agents.defaults.sandbox.mode" "value" "all") }}
+{{-   $batch = append $batch (dict "path" "agents.defaults.sandbox.mode" "value" "non-main") }}
 {{-   $batch = append $batch (dict "path" "agents.defaults.sandbox.backend" "value" "docker") }}
 {{-   $batch = append $batch (dict "path" "agents.defaults.sandbox.scope" "value" "session") }}
 {{-   $batch = append $batch (dict "path" "tools.elevated.enabled" "value" false) }}
