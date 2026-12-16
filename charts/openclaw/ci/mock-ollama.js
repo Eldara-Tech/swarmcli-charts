@@ -50,7 +50,9 @@ const server = http.createServer((req, res) => {
     } else if (path === '/api/show') {
       res.end(JSON.stringify({
         details: { family: 'llama' },
-        model_info: { 'general.context_length': 4096 },
+        // OpenClaw's system prompt and tool definitions alone overflow 4096, and a chat turn
+        // then fails its precheck before reaching this mock.
+        model_info: { 'general.context_length': 32768 },
         capabilities: ['completion', 'tools'],
       }));
     } else if (path === '/api/chat') {
