@@ -4,8 +4,9 @@
 //
 // Unlike a discovery-only mock it completes a real authorization-code sign-in: /auth answers
 // with a code for the user the client names in `user` (there is no login page), and /token
-// trades it for RS256-signed tokens that oauth2-proxy verifies against /certs. ISSUER must equal
-// the fixture's oidc.issuerUrl exactly.
+// trades it for RS256-signed tokens that oauth2-proxy verifies against /certs. Like Keycloak, it
+// checks the PKCE verifier against the challenge and spends the code either way. ISSUER must
+// equal the fixture's oidc.issuerUrl exactly.
 //
 // No dependencies: Node's built-in http and crypto only (runs on a stock node:alpine image).
 const http = require('http');
@@ -27,7 +28,7 @@ function sign(claims) {
   return `${input}.${crypto.sign('RSA-SHA256', Buffer.from(input), privateKey).toString('base64url')}`;
 }
 
-const codes = new Map();  // code -> { name, nonce, clientId }
+const codes = new Map();  // code -> { name, nonce, clientId, challenge }
 function tokens(name, clientId, nonce) {
   const u = users[name];
   const now = Math.floor(Date.now() / 1000);
@@ -75,7 +76,10 @@ http.createServer((req, res) => {
       const name = url.searchParams.get('user');
       if (!users[name]) return send(res, 400, { error: `unknown user ${name}` });
       const code = crypto.randomBytes(12).toString('hex');
-      codes.set(code, { name, nonce: url.searchParams.get('nonce'), clientId: url.searchParams.get('client_id') });
+      codes.set(code, {
+        name, nonce: url.searchParams.get('nonce'), clientId: url.searchParams.get('client_id'),
+        challenge: url.searchParams.get('code_challenge'),
+      });
       const back = new URL(url.searchParams.get('redirect_uri'));
       back.searchParams.set('code', code);
       back.searchParams.set('state', url.searchParams.get('state'));
@@ -91,6 +95,10 @@ http.createServer((req, res) => {
       const grant = codes.get(form.get('code'));
       codes.delete(form.get('code'));
       if (!grant) return send(res, 400, { error: 'invalid_grant' });
+      const verifier = crypto.createHash('sha256').update(form.get('code_verifier') || '').digest('base64url');
+      if (grant.challenge && verifier !== grant.challenge) {
+        return send(res, 400, { error: 'invalid_grant', error_description: 'PKCE verification failed: Code mismatch' });
+      }
       return send(res, 200, tokens(grant.name, grant.clientId, grant.nonce));
     }
     if (path === '/protocol/openid-connect/userinfo') {
