@@ -18,7 +18,29 @@ if [ "$case" = "edge" ]; then
   edge_down
 fi
 
-if [ "$case" = "backend" ]; then
+if [ "$case" = "sandbox" ]; then
+  # Sandbox containers outlive the gateway. Remove only those mounting this fixture's data
+  # directory, and the image the launch wrapper built, so every run proves it builds it.
+  for c in $(docker ps -aq --filter label=openclaw.sandbox=1 2>/dev/null); do
+    docker inspect -f '{{range .Mounts}}{{.Source}} {{end}}' "$c" 2>/dev/null \
+      | grep -F /tmp/openclaw-e2e-sandbox/ >/dev/null && docker rm -f "$c" >/dev/null 2>&1
+  done
+  docker image rm openclaw-sandbox:trixie-slim >/dev/null 2>&1 || true
+  rm -rf /tmp/openclaw-e2e-sandbox >/dev/null 2>&1 || true
+  # The network, its firewall rules and the reachability targets ci/e2e-setup.sh made.
+  docker rm -f openclaw-e2e-hostport openclaw-e2e-peer >/dev/null 2>&1 || true
+  if sudo -n true 2>/dev/null; then
+    while sudo -n iptables -D INPUT -i oc-sandbox -j DROP 2>/dev/null; do :; done
+    for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10; do
+      while sudo -n iptables -D DOCKER-USER -i oc-sandbox -d "$net" -j DROP 2>/dev/null; do :; done
+    done
+    for pid in $(sudo -n ip netns pids openclaw-e2e-lan 2>/dev/null); do sudo -n kill "$pid" 2>/dev/null; done
+    sudo -n ip netns del openclaw-e2e-lan >/dev/null 2>&1 || true
+  fi
+  docker network rm openclaw-sandbox >/dev/null 2>&1 || true
+fi
+
+if [ "$case" = "backend" ] || [ "$case" = "sandbox" ]; then
   docker service rm mock-ollama >/dev/null 2>&1 || true
   docker config rm mock-ollama-js >/dev/null 2>&1 || true
   # The overlay can linger "in use" for a moment after the services detach; retry a few.

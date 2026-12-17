@@ -1,0 +1,10 @@
+# oidc-sandbox: render-only (ci/e2e-render-only). ci/render-check.sh checks that with the
+# sandbox on, both of the chart's roles require it, so no one who signs in can run a chat
+# outside it, administrators included. The sandbox fixture runs the sandbox for real.
+auth:
+  mode: oidc
+persistence:
+  dataPath: /srv/openclaw/data
+sandbox:
+  enabled: true
+  dockerGid: 999

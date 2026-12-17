@@ -1,0 +1,24 @@
+# sandbox: each chat's commands run in a throwaway container on the gateway's node, which the
+# gateway starts through the node's Docker socket. The mock Ollama the backend fixture uses
+# answers "RUN: <command>" with an exec tool call, so ci/e2e-check.sh runs a command through a
+# real chat turn and checks which container ran it. A fixture file cannot know the runner's
+# Docker socket group, so the check first upgrades the release with it; the dockerGid here only
+# has to render. The sandboxes join openclaw-sandbox, the network ci/e2e-setup.sh creates with
+# the README's firewall rules, and the check tests what a chat can reach through it.
+persistence:
+  dataPath: /tmp/openclaw-e2e-sandbox/data
+sandbox:
+  enabled: true
+  dockerGid: 999
+backend:
+  enabled: true
+  network: ai-internal
+extraConfig:
+  - path: models.providers.ollama.baseUrl
+    value: http://mock-ollama:11434
+  - path: models.providers.ollama.api
+    value: ollama
+  - path: models.providers.ollama.apiKey
+    value: ollama-local
+  - path: agents.defaults.sandbox.docker.network
+    value: openclaw-sandbox
