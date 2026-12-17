@@ -38,16 +38,22 @@ const ok = (msg) => console.log(`oidc: ${msg}`);
 function fail(msg) { throw new Error(msg); }
 
 // One sign-in: the anonymous request, the provider's code for `user`, then oauth2-proxy's callback.
-async function signIn(user) {
+// With `poll`, another request starts a login of its own before the callback, as the open tab of
+// an expired session does; the cookies are kept as a browser keeps them, by name.
+async function signIn(user, { poll = false } = {}) {
+  const jar = new Map();
+  const keep = (res) => cookies(res).forEach((c) => jar.set(c.slice(0, c.indexOf('=')), c));
+  const sent = () => browser({ Cookie: [...jar.values()].join('; ') });
   const start = await request(`http://${PROXY}/`, { headers: browser() });
   if (start.status !== 302) fail(`an anonymous request was not sent to the provider: HTTP ${start.status} ${start.body.slice(0, 200)}`);
+  keep(start);
+  if (poll) keep(await request(`http://${PROXY}/healthz`, { headers: sent() }));
   const auth = new URL(start.headers.location);
   auth.searchParams.set('user', user);
   const back = await request(auth.toString());
   if (back.status !== 302) fail(`the provider did not hand back a code for ${user}: HTTP ${back.status} ${back.body}`);
   const callback = new URL(back.headers.location);
-  const done = await request(`http://${PROXY}${callback.pathname}${callback.search}`,
-    { headers: browser({ Cookie: cookies(start).join('; ') }) });
+  const done = await request(`http://${PROXY}${callback.pathname}${callback.search}`, { headers: sent() });
   // The session cookie (or its numbered chunks) with a value; a refused sign-in only clears the
   // CSRF cookie.
   const session = cookies(done).filter((c) => /^_oauth2_proxy_openclaw(_\d+)?=./.test(c)).join('; ');
@@ -75,6 +81,10 @@ async function main() {
     fail(`alice's session does not reach the Control UI: HTTP ${ui.status} ${ui.body.slice(0, 300)}`);
   }
   ok('alice (openclaw-team) signs in and reaches the Control UI');
+
+  const again = await signIn('alice', { poll: true });
+  if (again.status !== 302 || !again.session) fail(`a login started by another request broke alice's sign-in: HTTP ${again.status}`);
+  ok('a login another request starts meanwhile does not break her sign-in');
 
   const ws = await request(`http://${PROXY}/`, {
     upgrade: true,

@@ -264,6 +264,11 @@ services:
       - {{ printf "--cookie-refresh=%s" .Values.oidc.cookieRefresh | quote }}
       - --cookie-secure={{ $publicTLS }}
       - {{ printf "--cookie-domain=%s" .Values.ingress.host | quote }}
+      # One CSRF cookie per login: it holds the PKCE verifier, and a background request that
+      # starts a login must not overwrite the one a sign-in in progress needs (#445). The cap
+      # bounds what an expired tab's polls leave in every request header.
+      - --cookie-csrf-per-request=true
+      - --cookie-csrf-per-request-limit=10
       - {{ printf "--redirect-url=%s/oauth2/callback" $publicOrigin | quote }}
       - {{ printf "--whitelist-domain=%s" .Values.ingress.host | quote }}
       - "--email-domain=*"
