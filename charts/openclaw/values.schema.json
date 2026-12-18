@@ -132,6 +132,12 @@
       "type": "object",
       "additionalProperties": { "type": "string" }
     },
+    "secretEnv": {
+      "description": "Env var NAME -> external Swarm secret, read into NAME at boot. Both go unquoted into the launch wrapper, hence the patterns; NAME is also OpenClaw's grammar for an env SecretRef id.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[A-Z][A-Z0-9_]*$" },
+      "additionalProperties": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$" }
+    },
     "sandbox": {
       "type": "object",
       "properties": {

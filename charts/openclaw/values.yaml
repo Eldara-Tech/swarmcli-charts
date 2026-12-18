@@ -200,6 +200,18 @@ backend:
 # https://docs.openclaw.ai/help/environment
 extraEnv: {}
 
+# Environment variables read from external Swarm secrets, as {NAME: secret}: the launch wrapper
+# reads each mounted secret into NAME at boot, as it does the gateway token, so the value never
+# lands in the compose file or `docker inspect`. Point a credential in extraConfig at it as
+# "${NAME}": OpenClaw keeps that reference in openclaw.json, not the value, and resolves it at
+# runtime. Pre-create each secret: printf '%s' '<key>' | docker secret create <secret> -
+#   secretEnv:
+#     OLLAMA_API_KEY: openclaw_ollama_api_key
+#   extraConfig:
+#     - path: models.providers.ollama.apiKey
+#       value: ${OLLAMA_API_KEY}
+secretEnv: {}
+
 # Extra OpenClaw settings (openclaw.json), for what OpenClaw does not read from the environment,
 # such as a model provider's endpoint. A list of {path, value}, the format of `openclaw config
 # set --batch-json`. The launch wrapper applies it on every boot, after the chart's own gateway.*

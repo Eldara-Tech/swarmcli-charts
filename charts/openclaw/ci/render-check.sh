@@ -47,4 +47,19 @@ case "$case" in
     ;;
 esac
 
+# secretEnv (#453): backend-secret reads OLLAMA_API_KEY from a secret the gateway mounts and the
+# stack declares external, and only the ${NAME} reference reaches the config batch. Every other
+# fixture mounts the gateway's own secret alone.
+secrets="$(yq -r '.services.gateway.secrets | .[]' "$out")"
+if [ "$case" = "backend-secret" ]; then
+  grep -qF 'export OLLAMA_API_KEY="$$(cat /run/secrets/openclaw_e2e_ollama_key)";' <<<"$launch" \
+    || bad "the launch wrapper does not read OLLAMA_API_KEY from its secret"
+  grep -qxF openclaw_e2e_ollama_key <<<"$secrets" || bad "the gateway does not mount openclaw_e2e_ollama_key"
+  [ "$(yq -r '.secrets.openclaw_e2e_ollama_key.external' "$out")" = "true" ] \
+    || bad "the stack does not declare openclaw_e2e_ollama_key external"
+  grep -qF '"value":"$${OLLAMA_API_KEY}"' <<<"$launch" || bad "the apiKey is not the \${OLLAMA_API_KEY} reference"
+else
+  [ "$(wc -l <<<"$secrets" | tr -d ' ')" = 1 ] || bad "the gateway mounts more than its own secret without secretEnv"
+fi
+
 exit "$afail"

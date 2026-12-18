@@ -86,7 +86,7 @@ if [ "$case" = "sandbox" ]; then
 fi
 
 # --- backend and sandbox fixtures: a co-located mock Ollama on its own overlay --------
-if [ "$case" = "backend" ] || [ "$case" = "sandbox" ]; then
+if [ "$case" = "backend" ] || [ "$case" = "backend-secret" ] || [ "$case" = "sandbox" ]; then
   docker network create --driver overlay --attachable ai-internal >/dev/null 2>&1 || true
 
   # Ship the mock server as a swarm config (no image build needed) and run it on a stock
@@ -105,6 +105,12 @@ if [ "$case" = "backend" ] || [ "$case" = "sandbox" ]; then
     case "$state" in Running*) break ;; esac
     sleep 3
   done
+fi
+
+# --- backend-secret fixture: the API key secretEnv reads into OLLAMA_API_KEY (#453) ---------
+if [ "$case" = "backend-secret" ]; then
+  docker secret inspect openclaw_e2e_ollama_key >/dev/null 2>&1 \
+    || printf 'e2e-ollama-key' | docker secret create openclaw_e2e_ollama_key - >/dev/null
 fi
 
 # --- oidc fixture only: the three secrets auth.mode oidc needs, and the OIDC provider mock

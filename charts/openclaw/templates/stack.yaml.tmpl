@@ -129,7 +129,16 @@ version: "3.9"
        this env only: `config set` drops gateway.auth.password under trusted-proxy auth. */}}
 {{- $secretEnv := ternary "OPENCLAW_GATEWAY_PASSWORD" "OPENCLAW_GATEWAY_TOKEN" $oidc }}
 {{- $secretName := ternary .Values.auth.passwordSecretName .Values.auth.secretName $oidc }}
-{{- $launch = printf "export %s=\"$$(cat /run/secrets/%s)\"; %s; %s" $secretEnv $secretName $cfg $launch }}
+{{- /* secretEnv: each NAME is read from its mounted Swarm secret the same way, so a provider key
+       stays out of the compose file and docker inspect. extraConfig refers to it as "${NAME}",
+       which OpenClaw keeps in openclaw.json as a reference and resolves at runtime (#453). */}}
+{{- $exports := printf "export %s=\"$$(cat /run/secrets/%s)\";" $secretEnv $secretName }}
+{{- $extraSecrets := list }}
+{{- range $name, $secret := .Values.secretEnv }}
+{{-   $exports = printf "%s export %s=\"$$(cat /run/secrets/%s)\";" $exports $name $secret }}
+{{-   if and (ne $secret $secretName) (not (has $secret $extraSecrets)) }}{{ $extraSecrets = append $extraSecrets $secret }}{{- end }}
+{{- end }}
+{{- $launch = printf "%s %s; %s" $exports $cfg $launch }}
 
 services:
 
@@ -168,6 +177,9 @@ services:
 
     secrets:
       - {{ $secretName }}
+{{- range $extraSecrets }}
+      - {{ . }}
+{{- end }}
 
     # Container-internal paths are fixed by the image + the mount points above.
     environment:
@@ -327,6 +339,10 @@ volumes:
 secrets:
   {{ $secretName }}:
     external: true
+{{- range $extraSecrets }}
+  {{ . }}:
+    external: true
+{{- end }}
 {{- if $oidc }}
   {{ .Values.oidc.clientSecretName }}:
     external: true
