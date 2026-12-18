@@ -40,7 +40,7 @@ if [ "$case" = "sandbox" ]; then
   docker network rm openclaw-sandbox >/dev/null 2>&1 || true
 fi
 
-if [ "$case" = "backend" ] || [ "$case" = "sandbox" ]; then
+if [ "$case" = "backend" ] || [ "$case" = "backend-secret" ] || [ "$case" = "sandbox" ]; then
   docker service rm mock-ollama >/dev/null 2>&1 || true
   docker config rm mock-ollama-js >/dev/null 2>&1 || true
   # The overlay can linger "in use" for a moment after the services detach; retry a few.
@@ -48,6 +48,10 @@ if [ "$case" = "backend" ] || [ "$case" = "sandbox" ]; then
     docker network rm ai-internal >/dev/null 2>&1 && break
     sleep 1
   done
+fi
+
+if [ "$case" = "backend-secret" ]; then
+  docker secret rm openclaw_e2e_ollama_key >/dev/null 2>&1 || true
 fi
 
 if [ "$case" = "oidc" ]; then

@@ -13,7 +13,7 @@ include:
   # openclaw: every fixture but upgrade and oidc — keeps the #60 backend regression guard and the #63
   # edge-routing fixture. Its >=2 GB image + 120s health start period needs the 10m
   # per-fixture budget.
-  - { chart: openclaw,      cases: "backend default edge ephemeral extra-config host-path own-proxy published-port", timeout: 10m }
+  - { chart: openclaw,      cases: "backend backend-secret default edge ephemeral extra-config host-path own-proxy published-port", timeout: 10m }
   # openclaw upgrade, a job of its own: installed at an older OpenClaw whose config writes leave
   # meta.lastTouchedAt behind, then `swarmcli charts upgrade` to the chart's appVersion on the
   # same volume. ci/e2e-check.sh proves the gateway serves again via the wrapper's Doctor retry.

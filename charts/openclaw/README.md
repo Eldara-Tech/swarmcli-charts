@@ -198,7 +198,10 @@ environment, so pass the key via `extraEnv` and configure the provider in OpenCl
 --set extraEnv.OPENAI_API_KEY=sk-…
 ```
 
-Then, in the Control UI (or `openclaw config set`), select the provider/model.
+Then, in the Control UI (or `openclaw config set`), select the provider/model. An `extraEnv`
+value is plain text in the compose file and `docker inspect`; to keep a key out of both, put
+it in a Swarm secret and use `secretEnv` instead (see [An API key from a
+secret](#an-api-key-from-a-secret)).
 
 **Network-reachable backend (e.g. a co-located Ollama).** Two steps: (1) join the backend's
 overlay so the gateway can reach it by service name, and (2) point OpenClaw at that address in
@@ -234,6 +237,36 @@ rejects is logged as `extraConfig failed` in the task log, and the gateway start
 (Setting only `OLLAMA_API_KEY` via `extraEnv` makes OpenClaw auto-discover from
 `http://127.0.0.1:11434` — localhost *inside* the gateway container — which is not your
 co-located Ollama; use the config `baseUrl` above.)
+
+### An API key from a secret
+
+A backend that needs a real key, such as an Ollama behind an authenticating proxy, takes it
+from a Swarm secret. `secretEnv` maps an env var to an external secret; the launch wrapper reads
+the secret into that variable at boot, as it does the gateway token, and `${NAME}` in
+`extraConfig` points the provider at it:
+
+```bash
+printf '%s' '<api key>' | docker secret create openclaw_ollama_api_key -
+```
+
+```yaml
+secretEnv:
+  OLLAMA_API_KEY: openclaw_ollama_api_key
+extraConfig:
+  - path: models.providers.ollama.baseUrl
+    value: https://ollama.example.com
+  - path: models.providers.ollama.api
+    value: ollama
+  - path: models.providers.ollama.apiKey
+    value: ${OLLAMA_API_KEY}
+```
+
+OpenClaw keeps `${OLLAMA_API_KEY}` in `openclaw.json` as a reference and resolves it at runtime,
+so the key reaches neither the compose file, `docker inspect` nor the config;
+`openclaw secrets audit` reports it as resolved. The same works for any credential OpenClaw
+accepts a SecretRef for. With swarmcli-cd, each secret goes in the application's `allow` under
+`secrets`. To rotate a key, create a secret under a new name and point `secretEnv` at it: a
+Swarm secret cannot be changed in place.
 
 ## Sandboxed tool execution
 
@@ -371,6 +404,7 @@ and without the socket every chat's command then fails. Also set
 | `backend.enabled` | `false` | Join `backend.network` for a network-reachable backend |
 | `backend.network` | `openclaw-backend` | External overlay to join when `backend.enabled` |
 | `extraEnv` | `{}` | Extra env vars OpenClaw reads from its process environment (e.g. a provider API key); not a way to select/point at a backend — see [Wiring a model backend](#wiring-a-model-backend) |
+| `secretEnv` | `{}` | Env vars read from external Swarm secrets at boot, as `{NAME: secret}`; refer to one from `extraConfig` as `${NAME}`, see [An API key from a secret](#an-api-key-from-a-secret) |
 | `extraConfig` | `[]` | Extra OpenClaw settings as `{path, value}` (`openclaw config set --batch-json` format), applied on every boot after the chart's own keys; a failing entry is logged and skipped |
 | `sandbox.enabled` | `false` | Run each chat's commands in a container of its own through the node's Docker socket; needs `persistence.dataPath`, see [Sandboxed tool execution](#sandboxed-tool-execution) |
 | `sandbox.dockerGid` | `""` | Group owning the node's Docker socket (`stat -c %g /var/run/docker.sock`); required when enabled |
@@ -389,13 +423,15 @@ External resources (declared in `requirements.yaml`, validated by swarmcli's pre
 - **Network** `backend.network` (only when `backend.enabled`) — `autoCreate:false`, provisioned by the backend's operator.
 - **Secret** `openclaw_gateway_token` (token mode) — operator-created, never chart-created.
 - **Secrets** `openclaw_gateway_password`, `openclaw_oidc_client_secret`, `openclaw_oidc_cookie_secret` (oidc mode) — operator-created.
+- **Secrets** named in `secretEnv` — operator-created.
 
 ## Security note
 
 The gateway's launch wrapper reads the token from its mounted secret file into the
 `OPENCLAW_GATEWAY_TOKEN` env at runtime (`export OPENCLAW_GATEWAY_TOKEN="$(cat
 /run/secrets/openclaw_gateway_token)"`), so the token value never lands in the compose file
-or `docker inspect` — only the `cat` of the secret path does. By default state
+or `docker inspect` — only the `cat` of the secret path does; `secretEnv` secrets are read the
+same way. By default state
 uses node-local named volumes (no host bind mounts), and the container runs as the image's
 non-root `node` user; the chart adds no `docker.sock`, `privileged`, host network/PID or
 `cap_add`. The only host-filesystem access is the **opt-in** `persistence.dataPath` /

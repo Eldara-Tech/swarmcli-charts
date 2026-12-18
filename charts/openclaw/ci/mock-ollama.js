@@ -41,8 +41,9 @@ const server = http.createServer((req, res) => {
   let body = '';
   req.on('data', (chunk) => { body += chunk; });
   req.on('end', () => {
-    // One line per request; the smoke check greps for "MOCK-OLLAMA <METHOD> <path>".
-    console.log(`MOCK-OLLAMA ${req.method} ${req.url}`);
+    // One line per request; the smoke check greps for "MOCK-OLLAMA <METHOD> <path>", and the
+    // backend-secret fixture for the bearer token after "auth=".
+    console.log(`MOCK-OLLAMA ${req.method} ${req.url} auth=${req.headers.authorization || 'none'}`);
     const path = req.url.split('?')[0];
     res.setHeader('Content-Type', 'application/json');
     if (path === '/api/tags') {

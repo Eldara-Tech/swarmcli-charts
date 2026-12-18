@@ -1,13 +1,14 @@
+# yamllint disable-file
+#
 # External resources this chart needs. Authoritative: every external network/secret the
 # rendered stack references must be listed here (swarmcli pre-flights it; CI enforces it
 # via scripts/requirements-check.sh). swarmcli renders this file with the release's
 # values, so the templated names below track any override.
 #
-# This file sticks to plain YAML with value substitution only — not because control flow is
-# impossible (swarmcli renders this file, and charts/zammad does `range` over a user-supplied
-# list), but because a file that stays parseable unrendered is one yamllint can still check.
-# A chart that genuinely needs `range` opts out with `# yamllint disable-file`; this one does
-# not need it. Entries are therefore declared unconditionally: an entry that a given exposure
+# secretEnv is a user-supplied map, so its secrets need a `range`, and a template action on
+# its own line is not parseable YAML: hence the `yamllint disable-file` above, as in
+# charts/zammad. requirements-check.sh parses the RENDERED file for every fixture instead.
+# The fixed entries are declared unconditionally: an entry that a given exposure
 # mode does not use (e.g. the
 # ingress overlay in published mode, or the backend overlay when backend.network is unset)
 # is simply never referenced by the manifest, so the used-is-subset-of-declared contract
@@ -32,4 +33,8 @@ secrets:
     description: "OIDC client secret for oauth2-proxy (auth.mode oidc), from your provider's client settings"
   - name: "{{ .Values.oidc.cookieSecretName }}"
     description: "oauth2-proxy cookie secret (auth.mode oidc). Pre-create: openssl rand -hex 16 | tr -d '\\n' | docker secret create openclaw_oidc_cookie_secret -"
+{{- range $name, $secret := .Values.secretEnv }}
+  - name: "{{ $secret }}"
+    description: "Read into {{ $name }} at boot (secretEnv). Pre-create: printf '%s' '<value>' | docker secret create {{ $secret }} -"
+{{- end }}
 configs: []

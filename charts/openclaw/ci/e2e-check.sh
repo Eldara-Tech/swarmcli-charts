@@ -26,6 +26,8 @@
 # (config — models.providers.<id>.baseUrl — NOT env), OpenClaw really dials it. This is the
 # regression guard for issue #60 (env vars like OLLAMA_HOST do NOT wire the backend). It also
 # checks that the README's `ollama-local` key resolves, so the model is listed as available.
+# The `backend-secret` fixture runs the same stages with a key read from a Swarm secret through
+# secretEnv, and checks it reached the backend as the bearer token (#453).
 #
 # The mock Ollama backend, the gateway-token secret and the node label are provisioned by
 # ci/e2e-setup.sh (and removed by ci/e2e-teardown.sh).
@@ -291,7 +293,7 @@ if [ "$case" = "sandbox" ]; then
   exit 0
 fi
 
-[ "$case" = "backend" ] || exit 0
+[ "$case" = "backend" ] || [ "$case" = "backend-secret" ] || exit 0
 
 # --- backend fixture: prove the gateway reaches the co-located backend ----------------
 
@@ -322,9 +324,10 @@ oc models list >/dev/null 2>&1 || true
 oc infer model run --model ollama/mockllama:latest \
   --prompt 'reply with ok' >/dev/null 2>&1 || true
 
-# (e) The ollama-local key resolves, so OpenClaw lists the model as available. For a host it
-#     does not treat as local, such as `<stack>_<service>` (an underscore), it lists
-#     "available": null and the Control UI says the credential "could not be resolved".
+# (e) The key resolves, so OpenClaw lists the model as available: ollama-local in backend, the
+#     secretEnv key in backend-secret. For a host it does not treat as local, such as
+#     `<stack>_<service>` (an underscore), ollama-local lists "available": null and the Control
+#     UI says the credential "could not be resolved".
 avail=""
 for _ in $(seq 1 15); do
   listed="$(oc models list --provider ollama --json 2>/dev/null || true)"
@@ -338,7 +341,18 @@ if [ "$avail" != "true" ]; then
   printf '%s\n' "$listed" | sed 's/^/    /'
   exit 1
 fi
-echo "  backend: the ollama-local key resolves, ollama/mockllama:latest is available"
+echo "  backend: the apiKey resolves, ollama/mockllama:latest is available"
+
+# (f) backend-secret: the key the launch wrapper read from openclaw_e2e_ollama_key reached the
+#     backend as the bearer token (#453).
+if [ "$case" = "backend-secret" ]; then
+  if ! docker service logs mock-ollama 2>/dev/null | grep -F 'auth=Bearer e2e-ollama-key' >/dev/null; then
+    echo "  FAIL: mock-ollama never received the secretEnv key as the bearer token"
+    docker service logs mock-ollama 2>&1 | grep -F 'MOCK-OLLAMA' | tail -8 | sed 's/^/    /' || true
+    exit 1
+  fi
+  echo "  backend-secret: the key from openclaw_e2e_ollama_key reached mock-ollama as the bearer token"
+fi
 
 # (d) Assert the mock recorded an OpenClaw-originated Ollama API call (NOT the /probe above).
 for _ in $(seq 1 15); do
