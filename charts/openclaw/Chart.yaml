@@ -6,8 +6,10 @@ version: 0.2.0
 # renovate: image=ghcr.io/openclaw/openclaw
 appVersion: "2026.12.8"
 # Oldest swarmcli whose chart engine renders this chart; verified by
-# scripts/floor-check.sh against a real binary of that version.
-swarmcliVersion: ">= 1.11.0"
+# scripts/floor-check.sh against a real binary of that version. 1.13.0 because
+# requirements.yaml ranges over secretEnv, and older loaders parse it as plain
+# YAML before rendering it (Eldara-Tech/swarmcli#457).
+swarmcliVersion: ">= 1.13.0"
 maintainers:
   - name: Eldara
     url: https://github.com/Eldara-Tech

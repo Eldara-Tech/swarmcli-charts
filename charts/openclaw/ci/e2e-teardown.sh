@@ -48,6 +48,13 @@ if [ "$case" = "backend" ] || [ "$case" = "backend-secret" ] || [ "$case" = "san
     docker network rm ai-internal >/dev/null 2>&1 && break
     sleep 1
   done
+  # Removal finishes in the background. Wait until the overlay is gone, or the next mock
+  # fixture's setup finds it, skips creating it, and attaches mock-ollama to a network that
+  # then disappears ("network … not found"): backend runs right after backend-secret.
+  for _ in $(seq 1 20); do
+    docker network inspect ai-internal >/dev/null 2>&1 || break
+    sleep 1
+  done
 fi
 
 if [ "$case" = "backend-secret" ]; then
