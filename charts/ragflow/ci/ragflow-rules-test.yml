@@ -1,0 +1,341 @@
+# promtool unit tests for monitoring/ragflow-rules.yml, which the chart ships for operators to
+# load into their Prometheus but does not deploy itself. ci/e2e-check.sh runs them with a pinned
+# prom/prometheus image's promtool in the embedded case.
+#
+# Every series arrives as Prometheus sees it through a release's collector: job
+# <release>_metrics, the exporter as exported_job. Release `down` loses MySQL, Elasticsearch,
+# kvrocks, NATS and RustFS five minutes in. Release `full` stays up but saturated: connections,
+# heap, disks, streams and the JetStream store near or at their limits, a red cluster, RocksDB
+# background errors, ingestion stalled, RustFS without its drive; one stream is full by its
+# message count alone, and Elasticsearch and the JetStream store are past their limits. Release
+# `gone` loses its MySQL exporter. Release `removed` loses RustFS and its collector together, as an
+# uninstall does, and must raise nothing. Release `ok` is healthy and must raise nothing.
+rule_files:
+  - ../monitoring/ragflow-rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      # Each release's collector, as Prometheus scrapes it (no exported_job).
+      - series: 'up{job="down_metrics",instance="10.0.1.9:8889",stack="down"}'
+        values: '1x70'
+      - series: 'up{job="full_metrics",instance="10.0.2.9:8889",stack="full"}'
+        values: '1x70'
+      - series: 'up{job="ok_metrics",instance="10.0.3.9:8889",stack="ok"}'
+        values: '1x70'
+      - series: 'up{job="removed_metrics",instance="10.0.5.9:8889",stack="removed"}'
+        values: '1x5 _x65'
+      # Exporter targets, as the collector's prometheus receiver reports them.
+      - series: 'up{job="gone_metrics",instance="10.0.4.9:8889",stack="gone",exported_job="mysql",exported_instance="tasks.gone_mysql-exporter:9104"}'
+        values: '1x5 0x65'
+      - series: 'up{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="mysql",exported_instance="tasks.ok_mysql-exporter:9104"}'
+        values: '1x70'
+      - series: 'up{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="nats",exported_instance="tasks.ok_nats-exporter:7777"}'
+        values: '1x70'
+
+      # MySQL
+      - series: 'mysql_up{job="down_metrics",instance="10.0.1.9:8889",stack="down",exported_job="mysql",exported_instance="tasks.down_mysql-exporter:9104"}'
+        values: '1x5 0x65'
+      - series: 'mysql_up{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="mysql",exported_instance="tasks.full_mysql-exporter:9104"}'
+        values: '1x70'
+      - series: 'mysql_up{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="mysql",exported_instance="tasks.ok_mysql-exporter:9104"}'
+        values: '1x70'
+      - series: 'mysql_global_status_threads_connected{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="mysql",exported_instance="tasks.full_mysql-exporter:9104"}'
+        values: '900x70'
+      - series: 'mysql_global_variables_max_connections{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="mysql",exported_instance="tasks.full_mysql-exporter:9104"}'
+        values: '1000x70'
+      - series: 'mysql_global_status_threads_connected{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="mysql",exported_instance="tasks.ok_mysql-exporter:9104"}'
+        values: '20x70'
+      - series: 'mysql_global_variables_max_connections{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="mysql",exported_instance="tasks.ok_mysql-exporter:9104"}'
+        values: '1000x70'
+
+      # Elasticsearch
+      - series: 'elasticsearch_scrape_success{job="down_metrics",instance="10.0.1.9:8889",stack="down",exported_job="elasticsearch",exported_instance="tasks.down_elasticsearch-exporter:9114",collector="cluster-info"}'
+        values: '1x5 0x65'
+      - series: 'elasticsearch_scrape_success{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="elasticsearch",exported_instance="tasks.ok_elasticsearch-exporter:9114",collector="cluster-info"}'
+        values: '1x70'
+      - series: 'elasticsearch_cluster_health_status{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="elasticsearch",exported_instance="tasks.full_elasticsearch-exporter:9114",cluster="docker-cluster",color="red"}'
+        values: '0x5 1x65'
+      - series: 'elasticsearch_cluster_health_status{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="elasticsearch",exported_instance="tasks.ok_elasticsearch-exporter:9114",cluster="docker-cluster",color="red"}'
+        values: '0x70'
+      - series: 'elasticsearch_jvm_memory_used_bytes{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="elasticsearch",exported_instance="tasks.full_elasticsearch-exporter:9114",area="heap",name="es"}'
+        values: '950x70'
+      - series: 'elasticsearch_jvm_memory_max_bytes{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="elasticsearch",exported_instance="tasks.full_elasticsearch-exporter:9114",area="heap",name="es"}'
+        values: '1000x70'
+      - series: 'elasticsearch_jvm_memory_used_bytes{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="elasticsearch",exported_instance="tasks.ok_elasticsearch-exporter:9114",area="heap",name="es"}'
+        values: '500x70'
+      - series: 'elasticsearch_jvm_memory_max_bytes{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="elasticsearch",exported_instance="tasks.ok_elasticsearch-exporter:9114",area="heap",name="es"}'
+        values: '1000x70'
+      - series: 'elasticsearch_filesystem_data_available_bytes{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="elasticsearch",exported_instance="tasks.full_elasticsearch-exporter:9114",name="es",mount="/usr/share/elasticsearch/data"}'
+        values: '3x70'
+      - series: 'elasticsearch_filesystem_data_size_bytes{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="elasticsearch",exported_instance="tasks.full_elasticsearch-exporter:9114",name="es",mount="/usr/share/elasticsearch/data"}'
+        values: '100x70'
+      - series: 'elasticsearch_filesystem_data_available_bytes{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="elasticsearch",exported_instance="tasks.ok_elasticsearch-exporter:9114",name="es",mount="/usr/share/elasticsearch/data"}'
+        values: '60x70'
+      - series: 'elasticsearch_filesystem_data_size_bytes{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="elasticsearch",exported_instance="tasks.ok_elasticsearch-exporter:9114",name="es",mount="/usr/share/elasticsearch/data"}'
+        values: '100x70'
+
+      # kvrocks
+      - series: 'kvrocks_up{job="down_metrics",instance="10.0.1.9:8889",stack="down",exported_job="kvrocks",exported_instance="tasks.down_kvrocks-exporter:9121"}'
+        values: '1x5 0x65'
+      - series: 'kvrocks_up{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="kvrocks",exported_instance="tasks.ok_kvrocks-exporter:9121"}'
+        values: '1x70'
+      - series: 'kvrocks_used_disk_size{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="kvrocks",exported_instance="tasks.full_kvrocks-exporter:9121"}'
+        values: '97x70'
+      - series: 'kvrocks_disk_capacity_bytes{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="kvrocks",exported_instance="tasks.full_kvrocks-exporter:9121"}'
+        values: '100x70'
+      - series: 'kvrocks_used_disk_size{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="kvrocks",exported_instance="tasks.ok_kvrocks-exporter:9121"}'
+        values: '30x70'
+      - series: 'kvrocks_disk_capacity_bytes{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="kvrocks",exported_instance="tasks.ok_kvrocks-exporter:9121"}'
+        values: '100x70'
+      # full gets two background errors 52 minutes in; ok never does.
+      - series: 'kvrocks_num_background_errors{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="kvrocks",exported_instance="tasks.full_kvrocks-exporter:9121"}'
+        values: '0x52 2x18'
+      - series: 'kvrocks_num_background_errors{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="kvrocks",exported_instance="tasks.ok_kvrocks-exporter:9121"}'
+        values: '0x70'
+
+      # NATS
+      - series: 'gnatsd_healthz_status_value{job="down_metrics",instance="10.0.1.9:8889",stack="down",exported_job="nats",exported_instance="tasks.down_nats-exporter:7777",server_id="http://down-nats:8222",value="ok"}'
+        values: '1x5 _x65'
+      - series: 'gnatsd_healthz_status_value{job="down_metrics",instance="10.0.1.9:8889",stack="down",exported_job="nats",exported_instance="tasks.down_nats-exporter:7777",server_id="http://down-nats:8222",value="unreachable"}'
+        values: '_x5 0x65'
+      - series: 'gnatsd_healthz_status_value{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="nats",exported_instance="tasks.ok_nats-exporter:7777",server_id="http://ok-nats:8222",value="ok"}'
+        values: '1x70'
+      # full: RAGFLOW_TASKS at 97% of its bytes, RAGFLOW_SYNC_TASKS at 85% of its messages.
+      - series: 'jetstream_stream_total_bytes{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="nats",exported_instance="tasks.full_nats-exporter:7777",stream_name="RAGFLOW_TASKS"}'
+        values: '1041529569x70'
+      - series: 'jetstream_stream_limit_bytes{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="nats",exported_instance="tasks.full_nats-exporter:7777",stream_name="RAGFLOW_TASKS"}'
+        values: '1073741824x70'
+      - series: 'jetstream_stream_total_messages{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="nats",exported_instance="tasks.full_nats-exporter:7777",stream_name="RAGFLOW_TASKS"}'
+        values: '1000x70'
+      - series: 'jetstream_stream_limit_messages{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="nats",exported_instance="tasks.full_nats-exporter:7777",stream_name="RAGFLOW_TASKS"}'
+        values: '1048576x70'
+      - series: 'jetstream_stream_total_bytes{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="nats",exported_instance="tasks.full_nats-exporter:7777",stream_name="RAGFLOW_SYNC_TASKS"}'
+        values: '1000x70'
+      - series: 'jetstream_stream_limit_bytes{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="nats",exported_instance="tasks.full_nats-exporter:7777",stream_name="RAGFLOW_SYNC_TASKS"}'
+        values: '1073741824x70'
+      - series: 'jetstream_stream_total_messages{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="nats",exported_instance="tasks.full_nats-exporter:7777",stream_name="RAGFLOW_SYNC_TASKS"}'
+        values: '891290x70'
+      - series: 'jetstream_stream_limit_messages{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="nats",exported_instance="tasks.full_nats-exporter:7777",stream_name="RAGFLOW_SYNC_TASKS"}'
+        values: '1048576x70'
+      # full: RAGFLOW_KNOWLEDGE_COMPILE_EVENTS at 99% of its messages and almost no bytes.
+      - series: 'jetstream_stream_total_bytes{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="nats",exported_instance="tasks.full_nats-exporter:7777",stream_name="RAGFLOW_KNOWLEDGE_COMPILE_EVENTS"}'
+        values: '1000x70'
+      - series: 'jetstream_stream_limit_bytes{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="nats",exported_instance="tasks.full_nats-exporter:7777",stream_name="RAGFLOW_KNOWLEDGE_COMPILE_EVENTS"}'
+        values: '1073741824x70'
+      - series: 'jetstream_stream_total_messages{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="nats",exported_instance="tasks.full_nats-exporter:7777",stream_name="RAGFLOW_KNOWLEDGE_COMPILE_EVENTS"}'
+        values: '1038090x70'
+      - series: 'jetstream_stream_limit_messages{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="nats",exported_instance="tasks.full_nats-exporter:7777",stream_name="RAGFLOW_KNOWLEDGE_COMPILE_EVENTS"}'
+        values: '1048576x70'
+      - series: 'jetstream_stream_total_bytes{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="nats",exported_instance="tasks.ok_nats-exporter:7777",stream_name="RAGFLOW_TASKS"}'
+        values: '1000x70'
+      - series: 'jetstream_stream_limit_bytes{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="nats",exported_instance="tasks.ok_nats-exporter:7777",stream_name="RAGFLOW_TASKS"}'
+        values: '1073741824x70'
+      - series: 'gnatsd_varz_jetstream_stats_storage{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="nats",exported_instance="tasks.full_nats-exporter:7777",server_id="http://full-nats:8222"}'
+        values: '97x70'
+      - series: 'gnatsd_varz_jetstream_config_max_storage{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="nats",exported_instance="tasks.full_nats-exporter:7777",server_id="http://full-nats:8222"}'
+        values: '100x70'
+      - series: 'gnatsd_varz_jetstream_stats_storage{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="nats",exported_instance="tasks.ok_nats-exporter:7777",server_id="http://ok-nats:8222"}'
+        values: '10x70'
+      - series: 'gnatsd_varz_jetstream_config_max_storage{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="nats",exported_instance="tasks.ok_nats-exporter:7777",server_id="http://ok-nats:8222"}'
+        values: '100x70'
+      # full: 12 tasks wait and nothing is delivered; ok: one waits at a time and deliveries go on.
+      - series: 'jetstream_consumer_num_pending{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="nats",exported_instance="tasks.full_nats-exporter:7777",stream_name="RAGFLOW_TASKS",consumer_name="RAGFLOW_CONSUMER"}'
+        values: '12x70'
+      - series: 'jetstream_consumer_delivered_stream_seq{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="nats",exported_instance="tasks.full_nats-exporter:7777",stream_name="RAGFLOW_TASKS",consumer_name="RAGFLOW_CONSUMER"}'
+        values: '40x70'
+      - series: 'jetstream_consumer_num_pending{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="nats",exported_instance="tasks.ok_nats-exporter:7777",stream_name="RAGFLOW_TASKS",consumer_name="RAGFLOW_CONSUMER"}'
+        values: '1x70'
+      - series: 'jetstream_consumer_delivered_stream_seq{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="nats",exported_instance="tasks.ok_nats-exporter:7777",stream_name="RAGFLOW_TASKS",consumer_name="RAGFLOW_CONSUMER"}'
+        values: '0+1x70'
+
+      # RustFS, pushed: down stops pushing five minutes in.
+      - series: 'rustfs_system_process_uptime_seconds{job="down_metrics",instance="10.0.1.9:8889",stack="down",exported_job="RustFS"}'
+        values: '0+60x5 _x65'
+      - series: 'rustfs_system_process_uptime_seconds{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="RustFS"}'
+        values: '0+60x70'
+      - series: 'rustfs_system_process_uptime_seconds{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="RustFS"}'
+        values: '0+60x70'
+      - series: 'rustfs_system_process_uptime_seconds{job="removed_metrics",instance="10.0.5.9:8889",stack="removed",exported_job="RustFS"}'
+        values: '0+60x5 _x65'
+      - series: 'rustfs_cluster_health_drives_offline_count{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="RustFS"}'
+        values: '0x5 1x65'
+      - series: 'rustfs_cluster_health_drives_offline_count{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="RustFS"}'
+        values: '0x70'
+      - series: 'rustfs_cluster_capacity_free_bytes{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="RustFS"}'
+        values: '5x70'
+      - series: 'rustfs_cluster_capacity_usable_total_bytes{job="full_metrics",instance="10.0.2.9:8889",stack="full",exported_job="RustFS"}'
+        values: '100x70'
+      - series: 'rustfs_cluster_capacity_free_bytes{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="RustFS"}'
+        values: '60x70'
+      - series: 'rustfs_cluster_capacity_usable_total_bytes{job="ok_metrics",instance="10.0.3.9:8889",stack="ok",exported_job="RustFS"}'
+        values: '100x70'
+
+    alert_rule_test:
+      # Nothing has lasted long enough yet.
+      - eval_time: 6m
+        alertname: RAGFlowMySQLDown
+      - eval_time: 6m
+        alertname: RAGFlowRustFSNotReporting
+
+      - eval_time: 60m
+        alertname: RAGFlowExporterDown
+        exp_alerts:
+          - exp_labels: {severity: warning, stack: gone, exported_job: mysql}
+            exp_annotations:
+              summary: 'The mysql exporter of RAGFlow gone is unreachable'
+              description: 'The collector of gone has not scraped its mysql exporter for 10 minutes, so that backend is unmonitored (docker service logs gone_mysql-exporter).'
+      - eval_time: 60m
+        alertname: RAGFlowMySQLDown
+        exp_alerts:
+          - exp_labels: {severity: critical, stack: down}
+            exp_annotations:
+              summary: 'The MySQL of RAGFlow down is down'
+              description: 'The exporter of down has not reached MySQL for 2 minutes. RAGFlow serves nothing without its metadata database.'
+      - eval_time: 60m
+        alertname: RAGFlowMySQLConnectionsNearLimit
+        exp_alerts:
+          - exp_labels: {severity: warning, stack: full}
+            exp_annotations:
+              summary: 'The MySQL of RAGFlow full is near its connection limit'
+              description: 'MySQL of full has used 90% of its connections for 15 minutes; at the limit it refuses new ones.'
+      - eval_time: 60m
+        alertname: RAGFlowElasticsearchUnreachable
+        exp_alerts:
+          - exp_labels: {severity: critical, stack: down}
+            exp_annotations:
+              summary: 'The Elasticsearch of RAGFlow down is unreachable'
+              description: 'The exporter of down has not read Elasticsearch for 5 minutes. RAGFlow cannot index or search a document without it.'
+      - eval_time: 60m
+        alertname: RAGFlowElasticsearchClusterRed
+        exp_alerts:
+          - exp_labels: {severity: critical, stack: full}
+            exp_annotations:
+              summary: 'The Elasticsearch of RAGFlow full is red'
+              description: 'Elasticsearch of full has had a primary shard unassigned for 5 minutes: some datasets cannot be searched or written.'
+      - eval_time: 60m
+        alertname: RAGFlowElasticsearchHeapTooHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, stack: full}
+            exp_annotations:
+              summary: 'The Elasticsearch of RAGFlow full is short of heap'
+              description: 'Elasticsearch of full has used 95% of its heap for 15 minutes; raise elasticsearch.embedded.javaOpts and its memory reservation.'
+      - eval_time: 60m
+        alertname: RAGFlowElasticsearchDiskSpaceLow
+        exp_alerts:
+          - exp_labels: {severity: warning, stack: full}
+            exp_annotations:
+              summary: 'The Elasticsearch of RAGFlow full is running out of disk'
+              description: 'Elasticsearch of full has used 97% of its data disk; at 95% it makes its indices read-only.'
+      - eval_time: 60m
+        alertname: RAGFlowElasticsearchDiskFull
+        exp_alerts:
+          - exp_labels: {severity: critical, stack: full}
+            exp_annotations:
+              summary: 'The Elasticsearch of RAGFlow full has passed its flood stage'
+              description: 'Elasticsearch of full has used 97% of its data disk and makes its indices read-only: RAGFlow cannot index a document until space is freed and the block lifted.'
+      - eval_time: 60m
+        alertname: RAGFlowKvrocksDown
+        exp_alerts:
+          - exp_labels: {severity: critical, stack: down}
+            exp_annotations:
+              summary: 'The kvrocks of RAGFlow down is down'
+              description: 'The exporter of down has not reached kvrocks for 2 minutes. RAGFlow cannot sign anyone in or take its locks without it.'
+      - eval_time: 60m
+        alertname: RAGFlowKvrocksDiskFull
+        exp_alerts:
+          - exp_labels: {severity: critical, stack: full}
+            exp_annotations:
+              summary: 'The kvrocks of RAGFlow full is out of disk'
+              description: 'kvrocks of full has used 97% of its disk; RocksDB stops writing when it is full.'
+      - eval_time: 60m
+        alertname: RAGFlowKvrocksDiskSpaceLow
+        exp_alerts:
+          - exp_labels: {severity: warning, stack: full}
+            exp_annotations:
+              summary: 'The kvrocks of RAGFlow full is running out of disk'
+              description: 'kvrocks of full has used 97% of its disk.'
+      - eval_time: 60m
+        alertname: RAGFlowKvrocksBackgroundErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, stack: full}
+            exp_annotations:
+              summary: 'The kvrocks of RAGFlow full reports RocksDB background errors'
+              description: 'RocksDB in kvrocks of full counted 2 background errors in the last 15 minutes (docker service logs full_kvrocks).'
+      - eval_time: 60m
+        alertname: RAGFlowNATSDown
+        exp_alerts:
+          - exp_labels: {severity: critical, stack: down}
+            exp_annotations:
+              summary: 'The NATS of RAGFlow down is down or unhealthy'
+              description: 'NATS of down has failed its health check, JetStream included, for 2 minutes. RAGFlow queues no document for parsing without it.'
+      - eval_time: 60m
+        alertname: RAGFlowNATSStreamFull
+        exp_alerts:
+          - exp_labels: {severity: critical, stack: full, stream_name: RAGFLOW_TASKS}
+            exp_annotations:
+              summary: 'NATS stream RAGFLOW_TASKS of RAGFlow full is full'
+              description: 'Stream RAGFLOW_TASKS of full is at 97% of its limit and refuses new messages: RAGFlow loses the tasks it queues there.'
+          - exp_labels: {severity: critical, stack: full, stream_name: RAGFLOW_KNOWLEDGE_COMPILE_EVENTS}
+            exp_annotations:
+              summary: 'NATS stream RAGFLOW_KNOWLEDGE_COMPILE_EVENTS of RAGFlow full is full'
+              description: 'Stream RAGFLOW_KNOWLEDGE_COMPILE_EVENTS of full is at 99% of its limit and refuses new messages: RAGFlow loses the tasks it queues there.'
+      - eval_time: 60m
+        alertname: RAGFlowNATSStreamNearFull
+        exp_alerts:
+          - exp_labels: {severity: warning, stack: full, stream_name: RAGFLOW_TASKS}
+            exp_annotations:
+              summary: 'NATS stream RAGFLOW_TASKS of RAGFlow full is filling up'
+              description: 'Stream RAGFLOW_TASKS of full is at 97% of its limit: tasks arrive faster than RAGFlow works them off.'
+          - exp_labels: {severity: warning, stack: full, stream_name: RAGFLOW_SYNC_TASKS}
+            exp_annotations:
+              summary: 'NATS stream RAGFLOW_SYNC_TASKS of RAGFlow full is filling up'
+              description: 'Stream RAGFLOW_SYNC_TASKS of full is at 85% of its limit: tasks arrive faster than RAGFlow works them off.'
+          - exp_labels: {severity: warning, stack: full, stream_name: RAGFLOW_KNOWLEDGE_COMPILE_EVENTS}
+            exp_annotations:
+              summary: 'NATS stream RAGFLOW_KNOWLEDGE_COMPILE_EVENTS of RAGFlow full is filling up'
+              description: 'Stream RAGFLOW_KNOWLEDGE_COMPILE_EVENTS of full is at 99% of its limit: tasks arrive faster than RAGFlow works them off.'
+      - eval_time: 60m
+        alertname: RAGFlowNATSStorageNearLimit
+        exp_alerts:
+          - exp_labels: {severity: warning, stack: full}
+            exp_annotations:
+              summary: 'The JetStream store of RAGFlow full is near its limit'
+              description: 'JetStream of full has used 97% of its storage limit; at the limit every stream refuses new messages.'
+      - eval_time: 60m
+        alertname: RAGFlowNATSStorageFull
+        exp_alerts:
+          - exp_labels: {severity: critical, stack: full}
+            exp_annotations:
+              summary: 'The JetStream store of RAGFlow full is full'
+              description: 'JetStream of full has used 97% of its storage limit: its streams refuse new messages, and RAGFlow loses the tasks it queues.'
+      - eval_time: 60m
+        alertname: RAGFlowIngestionStalled
+        exp_alerts:
+          - exp_labels: {severity: warning, stack: full}
+            exp_annotations:
+              summary: 'Document parsing of RAGFlow full has stalled'
+              description: '12 tasks wait in RAGFLOW_TASKS of full and none has been delivered to a worker for 45 minutes (docker service logs full_ragflow).'
+      - eval_time: 60m
+        alertname: RAGFlowRustFSNotReporting
+        exp_alerts:
+          - exp_labels: {severity: critical, stack: down}
+            exp_annotations:
+              summary: 'The RustFS of RAGFlow down has stopped reporting'
+              description: 'RustFS of down has pushed no metrics for 15 minutes: its task is down or restarting, or its export failed (docker service logs down_rustfs). RAGFlow cannot store or read a document without it.'
+      - eval_time: 60m
+        alertname: RAGFlowRustFSDriveOffline
+        exp_alerts:
+          - exp_labels: {severity: critical, stack: full}
+            exp_annotations:
+              summary: 'The RustFS of RAGFlow full has lost its drive'
+              description: 'RustFS of full has reported its drive offline for 5 minutes; it refuses every read and write until the drive is back.'
+      - eval_time: 60m
+        alertname: RAGFlowRustFSCapacityLow
+        exp_alerts:
+          - exp_labels: {severity: warning, stack: full}
+            exp_annotations:
+              summary: 'The RustFS of RAGFlow full is running out of space'
+              description: 'RustFS of full has 5% of its drive free.'

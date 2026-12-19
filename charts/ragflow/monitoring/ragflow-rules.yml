@@ -1,0 +1,266 @@
+# Alerts for the backends metrics.enabled exports: MySQL, Elasticsearch, kvrocks, NATS and
+# RustFS, as the chart embeds them. RAGFlow itself serves no metrics. The chart does not deploy
+# this file: hand it to your Prometheus, e.g. the prometheus-stack chart's prometheus.extraRules
+# (README § Alerts and a dashboard).
+#
+# Every series reaches Prometheus through the release's collector, so its `job` is
+# <release>_metrics and its origin is exported_job: mysql, elasticsearch, kvrocks or nats for a
+# scraped exporter (each with its own `up`), RustFS's push without one. Alerts aggregate
+# `by (stack)`, the release. Names are the exporters' own, except that the collector appends
+# _total to a counter that lacks it: mysqld-exporter's mysql_global_status_questions arrives as
+# mysql_global_status_questions_total.
+# Critical only while RAGFlow loses service, writes or data now: a backend down, Elasticsearch
+# red or past its flood stage (indices read-only), a full kvrocks disk, a full NATS stream or
+# JetStream store (RAGFlow then loses the tasks it queues) and RustFS without its drive.
+# Everything that predicts one of those is a warning, ElasticsearchHeapTooHigh included, which
+# upstream rates critical. The embedded Elasticsearch is one node, so only red alerts: yellow is
+# normal there.
+# Derived: ElasticsearchHeapTooHigh from the example rules in
+# prometheus-community/elasticsearch_exporter (Apache-2.0); the RustFS alerts from
+# charts/rustfs; the rest are this chart's.
+#
+# Validate (from the repo root):
+#   docker run --rm --entrypoint promtool -v "$PWD/charts/ragflow:/chart:ro" \
+#     "prom/prometheus:$(sed -n 's/^appVersion: *"\(.*\)"$/\1/p' charts/prometheus-stack/Chart.yaml)" \
+#     test rules /chart/ci/ragflow-rules-test.yml
+groups:
+  - name: ragflow
+    rules:
+      # The collector cannot scrape an exporter: that backend goes unmonitored, whatever its
+      # own state.
+      - alert: RAGFlowExporterDown
+        expr: max by (stack, exported_job) (up{job=~".+_metrics",exported_job=~"mysql|elasticsearch|kvrocks|nats"}) == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The {{ $labels.exported_job }} exporter of RAGFlow {{ $labels.stack }} is unreachable'
+          description: 'The collector of {{ $labels.stack }} has not scraped its {{ $labels.exported_job }} exporter for 10 minutes, so that backend is unmonitored (docker service logs {{ $labels.stack }}_{{ $labels.exported_job }}-exporter).'
+
+      - alert: RAGFlowMySQLDown
+        expr: max by (stack) (mysql_up{job=~".+_metrics",exported_job="mysql"}) == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'The MySQL of RAGFlow {{ $labels.stack }} is down'
+          description: 'The exporter of {{ $labels.stack }} has not reached MySQL for 2 minutes. RAGFlow serves nothing without its metadata database.'
+      # RAGFlow pools up to 900 connections per process; at the limit MySQL refuses new ones.
+      - alert: RAGFlowMySQLConnectionsNearLimit
+        expr: |
+          max by (stack) (mysql_global_status_threads_connected{job=~".+_metrics",exported_job="mysql"})
+            / max by (stack) (mysql_global_variables_max_connections{job=~".+_metrics",exported_job="mysql"})
+            > 0.8
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The MySQL of RAGFlow {{ $labels.stack }} is near its connection limit'
+          description: 'MySQL of {{ $labels.stack }} has used {{ $value | humanizePercentage }} of its connections for 15 minutes; at the limit it refuses new ones.'
+
+      # The exporter reports no health or node series at all while Elasticsearch is unreachable,
+      # or refuses its user: only the cluster-info collector's own success says so.
+      - alert: RAGFlowElasticsearchUnreachable
+        expr: max by (stack) (elasticsearch_scrape_success{job=~".+_metrics",exported_job="elasticsearch",collector="cluster-info"}) == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'The Elasticsearch of RAGFlow {{ $labels.stack }} is unreachable'
+          description: 'The exporter of {{ $labels.stack }} has not read Elasticsearch for 5 minutes. RAGFlow cannot index or search a document without it.'
+      - alert: RAGFlowElasticsearchClusterRed
+        expr: max by (stack) (elasticsearch_cluster_health_status{job=~".+_metrics",exported_job="elasticsearch",color="red"}) == 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'The Elasticsearch of RAGFlow {{ $labels.stack }} is red'
+          description: 'Elasticsearch of {{ $labels.stack }} has had a primary shard unassigned for 5 minutes: some datasets cannot be searched or written.'
+      - alert: RAGFlowElasticsearchHeapTooHigh
+        expr: |
+          max by (stack) (elasticsearch_jvm_memory_used_bytes{job=~".+_metrics",exported_job="elasticsearch",area="heap"}
+            / elasticsearch_jvm_memory_max_bytes{job=~".+_metrics",exported_job="elasticsearch",area="heap"})
+            > 0.9
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The Elasticsearch of RAGFlow {{ $labels.stack }} is short of heap'
+          description: 'Elasticsearch of {{ $labels.stack }} has used {{ $value | humanizePercentage }} of its heap for 15 minutes; raise elasticsearch.embedded.javaOpts and its memory reservation.'
+      # Elasticsearch stops allocating at 85% and makes indices read-only at 95% by default.
+      - alert: RAGFlowElasticsearchDiskSpaceLow
+        expr: |
+          max by (stack) (1 - elasticsearch_filesystem_data_available_bytes{job=~".+_metrics",exported_job="elasticsearch"}
+            / elasticsearch_filesystem_data_size_bytes{job=~".+_metrics",exported_job="elasticsearch"})
+            > 0.85
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The Elasticsearch of RAGFlow {{ $labels.stack }} is running out of disk'
+          description: 'Elasticsearch of {{ $labels.stack }} has used {{ $value | humanizePercentage }} of its data disk; at 95% it makes its indices read-only.'
+      - alert: RAGFlowElasticsearchDiskFull
+        expr: |
+          max by (stack) (1 - elasticsearch_filesystem_data_available_bytes{job=~".+_metrics",exported_job="elasticsearch"}
+            / elasticsearch_filesystem_data_size_bytes{job=~".+_metrics",exported_job="elasticsearch"})
+            > 0.95
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'The Elasticsearch of RAGFlow {{ $labels.stack }} has passed its flood stage'
+          description: 'Elasticsearch of {{ $labels.stack }} has used {{ $value | humanizePercentage }} of its data disk and makes its indices read-only: RAGFlow cannot index a document until space is freed and the block lifted.'
+
+      - alert: RAGFlowKvrocksDown
+        expr: max by (stack) (kvrocks_up{job=~".+_metrics",exported_job="kvrocks"}) == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'The kvrocks of RAGFlow {{ $labels.stack }} is down'
+          description: 'The exporter of {{ $labels.stack }} has not reached kvrocks for 2 minutes. RAGFlow cannot sign anyone in or take its locks without it.'
+      # Free space as a non-root writer sees it (kvrocks runs as uid 999).
+      - alert: RAGFlowKvrocksDiskFull
+        expr: |
+          max by (stack) (kvrocks_used_disk_size{job=~".+_metrics",exported_job="kvrocks"}
+            / kvrocks_disk_capacity_bytes{job=~".+_metrics",exported_job="kvrocks"})
+            > 0.95
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'The kvrocks of RAGFlow {{ $labels.stack }} is out of disk'
+          description: 'kvrocks of {{ $labels.stack }} has used {{ $value | humanizePercentage }} of its disk; RocksDB stops writing when it is full.'
+      - alert: RAGFlowKvrocksDiskSpaceLow
+        expr: |
+          max by (stack) (kvrocks_used_disk_size{job=~".+_metrics",exported_job="kvrocks"}
+            / kvrocks_disk_capacity_bytes{job=~".+_metrics",exported_job="kvrocks"})
+            > 0.85
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The kvrocks of RAGFlow {{ $labels.stack }} is running out of disk'
+          description: 'kvrocks of {{ $labels.stack }} has used {{ $value | humanizePercentage }} of its disk.'
+      # RocksDB's count of background errors (failed flushes or compactions) since kvrocks
+      # started. A hard one stops RocksDB writing until it recovers.
+      - alert: RAGFlowKvrocksBackgroundErrors
+        expr: max by (stack) (increase(kvrocks_num_background_errors{job=~".+_metrics",exported_job="kvrocks"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The kvrocks of RAGFlow {{ $labels.stack }} reports RocksDB background errors'
+          description: 'RocksDB in kvrocks of {{ $labels.stack }} counted {{ $value | printf "%.0f" }} background errors in the last 15 minutes (docker service logs {{ $labels.stack }}_kvrocks).'
+
+      # The exporter keeps reporting healthz with value="unreachable" while NATS is down, unlike
+      # its varz series, which keep their last value.
+      - alert: RAGFlowNATSDown
+        expr: max by (stack) (gnatsd_healthz_status_value{job=~".+_metrics",exported_job="nats"}) == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'The NATS of RAGFlow {{ $labels.stack }} is down or unhealthy'
+          description: 'NATS of {{ $labels.stack }} has failed its health check, JetStream included, for 2 minutes. RAGFlow queues no document for parsing without it.'
+      # RAGFlow's streams are work queues of at most 1 GiB and 1048576 messages that discard new
+      # messages when full: a full one refuses the tasks RAGFlow queues.
+      - alert: RAGFlowNATSStreamFull
+        expr: |
+          max by (stack, stream_name) (jetstream_stream_total_bytes{job=~".+_metrics",exported_job="nats"}
+            / (jetstream_stream_limit_bytes{job=~".+_metrics",exported_job="nats"} > 0)) > 0.95
+          or
+          max by (stack, stream_name) (jetstream_stream_total_messages{job=~".+_metrics",exported_job="nats"}
+            / (jetstream_stream_limit_messages{job=~".+_metrics",exported_job="nats"} > 0)) > 0.95
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'NATS stream {{ $labels.stream_name }} of RAGFlow {{ $labels.stack }} is full'
+          description: 'Stream {{ $labels.stream_name }} of {{ $labels.stack }} is at {{ $value | humanizePercentage }} of its limit and refuses new messages: RAGFlow loses the tasks it queues there.'
+      - alert: RAGFlowNATSStreamNearFull
+        expr: |
+          max by (stack, stream_name) (jetstream_stream_total_bytes{job=~".+_metrics",exported_job="nats"}
+            / (jetstream_stream_limit_bytes{job=~".+_metrics",exported_job="nats"} > 0)) > 0.8
+          or
+          max by (stack, stream_name) (jetstream_stream_total_messages{job=~".+_metrics",exported_job="nats"}
+            / (jetstream_stream_limit_messages{job=~".+_metrics",exported_job="nats"} > 0)) > 0.8
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'NATS stream {{ $labels.stream_name }} of RAGFlow {{ $labels.stack }} is filling up'
+          description: 'Stream {{ $labels.stream_name }} of {{ $labels.stack }} is at {{ $value | humanizePercentage }} of its limit: tasks arrive faster than RAGFlow works them off.'
+      # JetStream's own limit, 75% of the disk free when NATS started unless configured.
+      - alert: RAGFlowNATSStorageNearLimit
+        expr: |
+          max by (stack) (gnatsd_varz_jetstream_stats_storage{job=~".+_metrics",exported_job="nats"}
+            / (gnatsd_varz_jetstream_config_max_storage{job=~".+_metrics",exported_job="nats"} > 0))
+            > 0.85
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The JetStream store of RAGFlow {{ $labels.stack }} is near its limit'
+          description: 'JetStream of {{ $labels.stack }} has used {{ $value | humanizePercentage }} of its storage limit; at the limit every stream refuses new messages.'
+      - alert: RAGFlowNATSStorageFull
+        expr: |
+          max by (stack) (gnatsd_varz_jetstream_stats_storage{job=~".+_metrics",exported_job="nats"}
+            / (gnatsd_varz_jetstream_config_max_storage{job=~".+_metrics",exported_job="nats"} > 0))
+            > 0.95
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'The JetStream store of RAGFlow {{ $labels.stack }} is full'
+          description: 'JetStream of {{ $labels.stack }} has used {{ $value | humanizePercentage }} of its storage limit: its streams refuse new messages, and RAGFlow loses the tasks it queues.'
+      # Documents wait to be parsed and none has been handed to a worker for 30 minutes. One
+      # long document (a large PDF) can hold the only worker that long, so this is a warning.
+      - alert: RAGFlowIngestionStalled
+        expr: |
+          max by (stack) (jetstream_consumer_num_pending{job=~".+_metrics",exported_job="nats",stream_name="RAGFLOW_TASKS"} > 0
+            and changes(jetstream_consumer_delivered_stream_seq{job=~".+_metrics",exported_job="nats",stream_name="RAGFLOW_TASKS"}[30m]) == 0)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Document parsing of RAGFlow {{ $labels.stack }} has stalled'
+          description: '{{ $value }} tasks wait in RAGFLOW_TASKS of {{ $labels.stack }} and none has been delivered to a worker for 45 minutes (docker service logs {{ $labels.stack }}_ragflow).'
+
+      # RustFS pushes every 30 seconds and the collector drops a series 5 minutes after its last
+      # update. Its process gauges are pushed whether or not anyone uses the store, so their
+      # absence means RustFS stopped pushing. Only a release that reported in the last day
+      # counts, so one with an external store raises nothing.
+      # Only while the release's collector itself is up (its own target has no exported_job), so
+      # an uninstall, or metrics turned off and the collector removed, raises nothing.
+      - alert: RAGFlowRustFSNotReporting
+        expr: |
+          max by (stack) (max_over_time(rustfs_system_process_uptime_seconds{job=~".+_metrics"}[1d]))
+            unless on (stack) max by (stack) (rustfs_system_process_uptime_seconds{job=~".+_metrics"})
+            and on (stack) max by (stack) (up{job=~".+_metrics",exported_job=""}) == 1
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'The RustFS of RAGFlow {{ $labels.stack }} has stopped reporting'
+          description: 'RustFS of {{ $labels.stack }} has pushed no metrics for 15 minutes: its task is down or restarting, or its export failed (docker service logs {{ $labels.stack }}_rustfs). RAGFlow cannot store or read a document without it.'
+      # One drive. Offline, RustFS answers every read and write with 503 while /health/ready
+      # still says 200, so the healthcheck does not restart it.
+      - alert: RAGFlowRustFSDriveOffline
+        expr: max by (stack) (rustfs_cluster_health_drives_offline_count{job=~".+_metrics"}) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'The RustFS of RAGFlow {{ $labels.stack }} has lost its drive'
+          description: 'RustFS of {{ $labels.stack }} has reported its drive offline for 5 minutes; it refuses every read and write until the drive is back.'
+      - alert: RAGFlowRustFSCapacityLow
+        expr: |
+          max by (stack) (rustfs_cluster_capacity_free_bytes{job=~".+_metrics"})
+            / max by (stack) (rustfs_cluster_capacity_usable_total_bytes{job=~".+_metrics"})
+            < 0.1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The RustFS of RAGFlow {{ $labels.stack }} is running out of space'
+          description: 'RustFS of {{ $labels.stack }} has {{ $value | humanizePercentage }} of its drive free.'

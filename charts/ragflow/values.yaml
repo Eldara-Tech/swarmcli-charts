@@ -1,0 +1,389 @@
+# ragflow chart default values.
+#
+# RAGFlow (retrieval-augmented generation engine) on Docker Swarm. The image runs ONE server,
+# ragflow_server, which serves the API, the admin API and the ingestion workers, behind the
+# image's own nginx on port 80 (web app, /api/v1 and /api/v1/admin). It keeps no local state:
+# everything lives in five backing services, each `mode: embedded` (run by this stack, the
+# default) or `mode: external` (an operator-provided service on its own overlay):
+#
+#   database       MySQL, the metadata database. RAGFlow's DB_TYPE accepts mysql, oceanbase and
+#                  vastbase; this chart runs it on MySQL or MariaDB. PostgreSQL is not supported.
+#   elasticsearch  the document engine (chunks, vectors, full-text).
+#   storage        S3-compatible object storage for uploaded files (embedded: RustFS).
+#   kvrocks        the Redis-protocol cache and lock store (kvrocks or Redis).
+#   nats           the JetStream queue the ingestion workers consume.
+#
+# Connection settings reach RAGFlow as RAGFLOW_<SECTION>_<KEY> environment variables, which
+# override any key of its service_conf.yaml, so an external service may listen on any port.
+#
+# SECRETS are EXTERNAL Swarm secrets the operator pre-creates; the chart never creates a secret
+# or takes a credential through values. RAGFlow has no *_FILE convention, so a launch wrapper
+# reads each mounted /run/secrets/* file and exports it before exec'ing the image entrypoint:
+# no plaintext lands in the compose file, in `docker inspect`, or in the `environment:` map.
+
+image:
+  repository: infiniflow/ragflow
+  tag: ""  # defaults to appVersion from Chart.yaml
+
+# Public address. host drives the Traefik Host() rule; tls says whether the PUBLIC endpoint is
+# HTTPS (traefik mode: an HTTPS router with a redirect from HTTP).
+ingress:
+  host: ragflow.example.com
+  tls: true
+
+# How the web app is exposed:
+#   traefik   - Traefik deploy labels on exposure.network (default). TLS at the edge.
+#   published - publish publish.port on the Swarm directly (plain HTTP; no proxy).
+#   none      - no published port and no Traefik labels. RAGFlow sits on exposure.network so
+#               your OWN reverse proxy, joined to that overlay, can reach it on port 80.
+exposure:
+  mode: traefik
+  # Shared EXTERNAL overlay the edge proxy lives on (traefik & none modes). Provisioned by the
+  # proxy chart/operator (requirements.yaml, autoCreate:false).
+  network: traefik-public
+
+# traefik-mode routing. The defaults match the traefik chart in this repository; adjust
+# certResolver / entrypoints / constraintLabel / redirectMiddleware to your Traefik install.
+traefik:
+  certResolver: le
+  entrypoints:
+    http: http
+    https: https
+  # Base name for this chart's Traefik router/service objects. Empty => the release name.
+  routerName: ""
+  # Swarm-provider constraint label; the traefik chart only discovers services carrying it.
+  constraintLabel: traefik-public
+  # Middleware redirecting the HTTP router to HTTPS (when ingress.tls).
+  redirectMiddleware: https-redirect
+
+# published-mode direct port publish. mode: ingress (routing mesh) or host.
+publish:
+  port: 8080
+  mode: ingress
+
+# The superuser RAGFlow creates on its FIRST start, while the database has no active superuser.
+# It signs in to the admin console at /admin (user management, service status) and cannot sign
+# in to the web app itself. Changing the secret later changes nothing: change the password in
+# the console. Pre-create:
+#   printf '%s' '<password>' | docker secret create ragflow_admin_password -
+admin:
+  email: admin@ragflow.io
+  passwordSecretName: ragflow_admin_password
+
+# RAGFLOW_SECRET_KEY signs every user's session token. Without it RAGFlow generates one and keeps
+# it in kvrocks, so losing kvrocks' data would sign everyone out. Pre-create:
+#   openssl rand -hex 32 | tr -d '\n' | docker secret create ragflow_secret_key -
+secretKey:
+  secretName: ragflow_secret_key
+
+# RAGFLOW_CONNECTOR_KEY encrypts the credentials of data-source connectors (a database, a
+# Confluence, an S3 bucket RAGFlow syncs from) before they are stored in the database. It must
+# be 32 random bytes, base64-encoded on one line; RAGFlow refuses to start on anything else.
+# Keep it: with a lost key the stored credentials cannot be read, and every connector must be
+# re-entered. Pre-create:
+#   openssl rand -base64 32 | tr -d '\n' | docker secret create ragflow_connector_key -
+connectorKey:
+  secretName: ragflow_connector_key
+
+# Public sign-up (ENABLE_REGISTER). false: users are created by the superuser in the admin
+# console. true: anyone who reaches the web app can create an account.
+registration:
+  enabled: false
+
+# ALLOW_ANY_HOST. RAGFlow refuses outbound connections to private addresses (10.0.0.0/8 and the
+# like, which every Swarm overlay uses) from agent tools, MCP servers, data-source connectors and
+# cloud model providers, to stop a user aiming them at the internal network. Model providers
+# meant for local inference (Ollama, vLLM, OpenAI-API-Compatible, Xinference, LocalAI, ...) are
+# exempt and need nothing here. true lifts the check for everything: needed to sync from a
+# database on an overlay (extraNetworks), at the cost of letting any user reach every service
+# RAGFlow's networks reach. RAGFlow has no narrower allow-list.
+allowPrivateHosts: false
+
+# Storage + placement for the EMBEDDED backends (each backend's volume is under its
+# `embedded:` block). Swarm named volumes are node-local, so every embedded backend is pinned to
+# ONE node. RAGFlow itself has no volume and schedules anywhere.
+#   enabled     false => ephemeral backends (no volumes, no node pin): every restart of a backend
+#               loses its data. Evaluation only. The pin is dropped WITH the volumes, so a task
+#               never strands Pending on a missing label.
+#   nodeLabel   node label the pin renders from (`node.labels.<nodeLabel> == true`). Label
+#               exactly ONE node first:
+#                 docker node update --label-add ragflow-data=true <node>
+#               "" skips the pin (single-node swarm).
+persistence:
+  enabled: true
+  nodeLabel: ragflow-data
+
+# Extra scheduling constraints, applied to every service IN ADDITION to the data pin above.
+placement:
+  constraints: []
+
+# Metadata database (users, datasets, documents, chats).
+#   mode        embedded (default) => this stack runs MySQL, persistent on the data node.
+#               external => a MySQL-protocol server on database.network (MySQL 8.x, or MariaDB,
+#               such as the mariadb chart's <release>_mariadb on mariadb-net).
+#   host/port   external only; RAGFlow dials the embedded MySQL at `<release>-mysql:3306`.
+#   name        the database. External: it must exist, with the utf8mb4 character set (the
+#               default of MySQL 8 and MariaDB 11.6+); RAGFlow creates its tables.
+#   username    an account with every privilege on that database (RAGFlow runs its own
+#               migrations). Embedded: MySQL creates it on first start.
+#   passwordSecretName  EXTERNAL secret with that account's password. Embedded: also the root
+#               password, and root may only sign in from inside the MySQL container; it may not
+#               hold a quote or backslash, which MySQL's first-start SQL does not escape.
+#               Pre-create:
+#                 printf '%s' '<password>' | docker secret create ragflow_db_password -
+#   network     EXTERNAL overlay the server is reachable on (external only).
+#   embedded.*  the MySQL this chart runs: image, and its volume. volumePath bind-mounts an
+#               absolute host path instead (host-mount annotation); it must exist on the data
+#               node, and the image takes ownership of it.
+database:
+  mode: embedded
+  host: mariadb_mariadb
+  port: 3306
+  name: rag_flow
+  username: ragflow
+  passwordSecretName: ragflow_db_password
+  network: mariadb-net
+  embedded:
+    image:
+      repository: mysql
+      # MySQL 8.4 LTS. Renovate's helm-values manager keeps the patch current; .github/renovate.json
+      # holds this chart's MySQL to the 8.4 series.
+      tag: "8.4.13"
+    volumeName: ragflow-mysql
+    volumePath: ""
+
+# Document engine. RAGFlow's client is go-elasticsearch v8.
+#   mode        embedded (default) => this stack runs a single-node Elasticsearch with security
+#               on, persistent on the data node. external => a cluster on elasticsearch.network.
+#   url         external only: the one address RAGFlow sends every request to, e.g. the
+#               elasticsearch chart's shared alias http://elasticsearch:9200. RAGFlow does NOT
+#               verify an https certificate: TLS there encrypts, it does not authenticate.
+#   username    external only; the embedded node's user is `elastic`.
+#   passwordSecretName  EXTERNAL secret with that user's password. Embedded: the `elastic`
+#               password the node is created with. Pre-create:
+#                 printf '%s' '<password>' | docker secret create ragflow_elastic_password -
+#   network     EXTERNAL overlay the cluster is reachable on (external only).
+#   embedded.javaOpts   the embedded node's heap (ES_JAVA_OPTS). Size its memory reservation
+#               above it (embedded.resources).
+#   embedded.volumePath  a host directory instead of the named volume: it must exist on the data
+#               node and be owned by uid 1000 (install -d -o 1000 -g 0 <dir>).
+elasticsearch:
+  mode: embedded
+  url: http://elasticsearch:9200
+  username: elastic
+  passwordSecretName: ragflow_elastic_password
+  network: elasticsearch-net
+  embedded:
+    image:
+      repository: elasticsearch
+      # 8.x, the major upstream ships and tests RAGFlow with (its client is go-elasticsearch
+      # v8); .github/renovate.json holds this chart's Elasticsearch below 9. The external e2e
+      # case runs RAGFlow against Elasticsearch 9.
+      tag: "8.19.26"
+    javaOpts: "-Xms2g -Xmx2g"
+    volumeName: ragflow-elasticsearch
+    volumePath: ""
+    resources:
+      limits:
+        memory: ""
+      reservations:
+        memory: ""
+
+# Object storage for uploaded files, over the S3 API.
+#   mode        embedded (default) => this stack runs RustFS, persistent on the data node, and
+#               RAGFlow gives every dataset a bucket of its own. external => any S3-compatible
+#               endpoint: the rustfs chart (<release>-rustfs:9000 on rustfs-net), the seaweedfs
+#               chart, AWS S3 (s3.<region>.amazonaws.com:443, secure).
+#   endpoint    external only: host:port, no scheme. A host name with '_' is fine.
+#   secure      external only: https to the endpoint. verify checks its certificate against the
+#               system CAs; keep it on unless the endpoint's certificate cannot be verified.
+#   bucket      external only. "" => a bucket per dataset, which the access key must be allowed
+#               to create. A name => every dataset in that ONE bucket, which must already exist.
+#   prefixPath  external only: key prefix inside the bucket(s), e.g. to share one bucket with
+#               other applications.
+#   accessKeySecretName / secretKeySecretName  EXTERNAL secrets with the S3 key pair. Embedded:
+#               RustFS's root keys (no whitespace, never the public default `rustfsadmin`).
+#               Pre-create:
+#                 openssl rand -hex 16 | tr -d '\n' | docker secret create ragflow_s3_access_key -
+#                 openssl rand -hex 32 | tr -d '\n' | docker secret create ragflow_s3_secret_key -
+#   network     EXTERNAL overlay the endpoint is reachable on (external only). "" for an
+#               endpoint reached without one, e.g. AWS S3.
+#   embedded.volumePath  a host directory instead of the named volume: it must exist on the data
+#               node and be owned by uid 10001, the user RustFS runs as (install -d -o 10001 <dir>).
+storage:
+  mode: embedded
+  endpoint: rustfs-rustfs:9000
+  secure: false
+  verify: true
+  bucket: ""
+  prefixPath: ""
+  accessKeySecretName: ragflow_s3_access_key
+  secretKeySecretName: ragflow_s3_secret_key
+  network: rustfs-net
+  embedded:
+    image:
+      repository: rustfs/rustfs
+      tag: "1.0.7"
+    volumeName: ragflow-rustfs
+    volumePath: ""
+
+# Cache, distributed locks and checkpoints, over the Redis protocol. It holds state RAGFlow
+# needs across restarts, so it must persist and must not evict keys.
+#   mode        embedded (default) => this stack runs kvrocks (Redis protocol on RocksDB, so
+#               nothing is evicted), persistent on the data node. external => kvrocks or Redis
+#               on kvrocks.network, e.g. the redis chart's <release>_redis on redis-net, which
+#               persists with AOF. No TLS, no ACL user name: RAGFlow sends AUTH <password> only.
+#   host/port   external only; RAGFlow dials the embedded kvrocks at `<release>-kvrocks:6379`.
+#   db          the database number RAGFlow selects.
+#   passwordSecretName  EXTERNAL secret with the password (required: RAGFlow always
+#               authenticates). Embedded: the password kvrocks is started with, which may not
+#               hold whitespace, `#`, a quote or a backslash (its config file would cut it).
+#               Pre-create:
+#                 openssl rand -hex 32 | tr -d '\n' | docker secret create ragflow_redis_password -
+#   network     EXTERNAL overlay the server is reachable on (external only).
+kvrocks:
+  mode: embedded
+  host: redis_redis
+  port: 6379
+  db: 1
+  passwordSecretName: ragflow_redis_password
+  network: redis-net
+  embedded:
+    image:
+      repository: apache/kvrocks
+      tag: "2.16.0"
+    volumeName: ragflow-kvrocks
+    # A host directory here must exist on the data node and be owned by uid 999, the user
+    # kvrocks runs as (install -d -o 999 <dir>).
+    volumePath: ""
+
+# The message queue the ingestion workers consume, on NATS JetStream.
+#   mode        embedded (default) => this stack runs NATS with JetStream, persistent on the data
+#               node. external => a NATS server with JetStream enabled on nats.network.
+#   host/port   external only; RAGFlow dials the embedded server at `<release>-nats:4222`. It connects
+#               WITHOUT credentials: it has no setting for them, so an external server must let
+#               an anonymous client use JetStream.
+#   network     EXTERNAL overlay the server is reachable on (external only).
+#   embedded.volumePath  a host directory instead of the named volume, which must exist on the
+#               data node (NATS runs as root).
+nats:
+  mode: embedded
+  host: ""
+  port: 4222
+  network: nats-net
+  embedded:
+    image:
+      repository: nats
+      tag: "2.14.10-alpine"
+    volumeName: ragflow-nats
+    volumePath: ""
+
+# Prometheus metrics for the EMBEDDED backends (off by default; nothing below renders while it
+# is off). RAGFlow itself serves no metrics. An external backend is monitored where it runs:
+# this repository's mariadb, elasticsearch, rustfs and redis charts each have metrics of their
+# own.
+#
+# One OpenTelemetry Collector, <release>_metrics, is the only service on `network`, carrying
+# the two discovery labels prometheus.io/scrape=true and prometheus.io/port=8889, as the
+# prometheus-stack chart finds it. It scrapes an exporter per embedded backend over the stack's
+# internal overlay and receives RustFS's own OTLP push. The exporters never join `network`:
+# mysqld-exporter's /probe sends its credentials to whatever host a caller names,
+# elasticsearch-exporter's makes requests to any address, and kvrocks-exporter holds kvrocks'
+# only credential.
+#   mysql          mysqld-exporter, as its own user (`username`, PROCESS and REPLICATION CLIENT
+#                  only, never the application's account) with the password in `secretName`.
+#                  MySQL creates that user at every start from an init file, because its root
+#                  account exists only inside its container: turning metrics on or off, or a
+#                  new secretName, RESTARTS MySQL once. No quote or backslash in the password.
+#   elasticsearch  elasticsearch-exporter, as its own user with a role holding cluster
+#                  `monitor` only, which a one-shot creates through the security API with the
+#                  `elastic` password. Elasticsearch itself is not restarted.
+#   kvrocks        kvrocks-exporter, with kvrocks' only credential, its password: kvrocks has no
+#                  ACL. The exporter keeps it in a file keyed to kvrocks' address, so its
+#                  /scrape endpoint will not send it anywhere else, and it is reachable only on
+#                  the internal overlay.
+#   nats           prometheus-nats-exporter, reading the NATS monitoring port: no credential.
+#   storage        RustFS pushes OTLP to the collector, which changes its environment: turning
+#                  metrics on or off RESTARTS RustFS once.
+# Pre-create the two exporter secrets (random, no whitespace, quote or backslash):
+#   openssl rand -hex 24 | tr -d '\n' | docker secret create ragflow_mysql_exporter_password -
+#   openssl rand -hex 24 | tr -d '\n' | docker secret create ragflow_es_exporter_password -
+# Rotate one by creating a new secret and pointing secretName at it. The chart also ships alert
+# rules and a dashboard under monitoring/, which it does not deploy (README § Metrics).
+metrics:
+  enabled: false
+  # External overlay the collector shares with Prometheus. Nothing else of this chart joins it.
+  # requirements.yaml declares it autoCreate:true.
+  network: monitoring
+  # Concrete tags, not appVersion: these are further images, and Renovate's helm-values manager
+  # maintains pins written here.
+  collector:
+    image:
+      repository: otel/opentelemetry-collector
+      tag: "0.165.0"
+    # Its memory_limiter refuses pushes from 150 MiB and forces a GC at 200 MiB, so keep this
+    # at 256M or more.
+    resources:
+      limits:
+        memory: "256M"
+  mysql:
+    image:
+      repository: prom/mysqld-exporter
+      tag: "v0.21.0"
+    # Must differ from database.username: MySQL resets this user's password and limits at
+    # every start.
+    username: exporter
+    secretName: ragflow_mysql_exporter_password
+  elasticsearch:
+    image:
+      repository: prometheuscommunity/elasticsearch-exporter
+      tag: "v1.11.0"
+    # The user and its role (same name). Must not be `elastic` or another built-in user.
+    username: ragflow_exporter
+    secretName: ragflow_es_exporter_password
+  kvrocks:
+    image:
+      repository: kvrocks/kvrocks-exporter
+      tag: "1.0.11"
+  nats:
+    image:
+      repository: natsio/prometheus-nats-exporter
+      tag: "0.20.3"
+
+# Extra EXTERNAL overlays RAGFlow joins, to reach services by name that the values above do not
+# cover: an Ollama or vLLM for models, a database to sync from, an MCP server. Each must exist
+# already: none is created here (requirements.yaml, autoCreate: false). Reaching a data source,
+# MCP server or agent tool on one also needs allowPrivateHosts: true (see above).
+extraNetworks: []
+
+# Extra environment variables, merged LAST so they override what the chart sets in RAGFlow's
+# environment: RAGFlow's tuning knobs (MAX_DOCUMENT_UPLOAD_SIZE, MAX_CONTENT_LENGTH,
+# DISABLE_PASSWORD_LOGIN, RAGFLOW_INGESTOR_CONCURRENT_WORKERS, ...) and any RAGFLOW_<SECTION>_<KEY>
+# of its service_conf.yaml, e.g. RAGFLOW_LOG_LEVEL (debug|info|warn|error; default warn). The
+# launch wrapper's exports win over these.
+extraEnv: {}
+
+# Swarm deploy resources for RAGFlow (each rendered only when set). It runs document parsing
+# (OCR, layout analysis) in-process; upstream sizes a host at 16 GB for the whole stack.
+resources:
+  limits:
+    memory: ""
+  reservations:
+    memory: ""
+
+# RAGFlow's healthcheck: GET /api/v1/system/ping through the image's nginx, which answers once
+# the API server listens. Generous startPeriod: RAGFlow connects to each backend once at start and
+# exits while one is not up yet (Swarm restarts it), then runs its database migrations before it
+# listens, so a first start takes minutes.
+healthcheck:
+  enabled: true
+  interval: 30s
+  timeout: 10s
+  retries: 5
+  startPeriod: 300s
+  # Swarm's rollout monitor window. Must outlast the worst-case first failure
+  # (startPeriod + retries x interval = 450s here), or a broken deploy reports success.
+  monitor: 8m
+
+# Extra deploy labels (key: value) on RAGFlow, merged after the Traefik router labels.
+labels: {}
