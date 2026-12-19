@@ -160,8 +160,11 @@ sentinel*)
 
     # A master whose volume was lost comes back before the Sentinels notice it went. It must
     # wait for them to promote a replica, not start empty and have every replica copy it.
+    # As in sentinel-ephemeral, the Sentinels wait 120s before failing over: at the default 30s
+    # the peer, back after about 35s, sometimes lost the race (#446).
     vic="$(agreed)"
     f0="$fail"; fail=0
+    for n in $(seq 1 "$members"); do sen_admin "$n" sentinel set mymaster down-after-milliseconds 120000 >/dev/null; done
     docker service scale --detach "${release}_redis-$vic=0" >/dev/null
     for _ in $(seq 1 30); do [ -z "$(cid_of "redis-$vic")" ] && break; sleep 1; done
     docker ps -aq -f "label=com.docker.swarm.service.name=${release}_redis-$vic" | xargs docker rm -f >/dev/null 2>&1 || true
