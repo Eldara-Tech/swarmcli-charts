@@ -238,6 +238,13 @@ if [ "$case" = "sandbox" ]; then
     exit 1
   fi
   echo "  sandbox: OpenClaw reports mode all on the docker backend"
+  if ! sed -n '/^{/,/^}/p' <<<"$explain" | jq -e '.sandbox.tools.allow as $a
+      | ["dashboard", "show_widget", "screen", "sessions", "workboard_*"] - $a == []' >/dev/null; then
+    echo "  FAIL: OpenClaw's sandbox tool allowlist lacks the UI and Workboard tools"
+    printf '%s\n' "$explain" | sed -n '/^{/,/^}/p' | jq -c '.sandbox.tools' 2>&1 | sed 's/^/    /'
+    exit 1
+  fi
+  echo "  sandbox: OpenClaw's sandbox tool allowlist has the UI and Workboard tools"
 
   turn="$(oc agent --session-key agent:main:main --model ollama/mockllama:latest --timeout 300 \
     --message 'RUN: cat /etc/hostname' --json 2>&1 || true)"

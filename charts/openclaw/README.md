@@ -293,6 +293,11 @@ directory, and Docker cannot mount that from a named volume. The chart then:
   (one container per chat) and `tools.elevated.enabled: false`, so no command leaves the sandbox
   on request. In oidc mode both roles get `sandbox: "required"`, so no one who signs in can run
   a chat outside it, administrators included;
+- allows back, on every boot, the tools OpenClaw's sandbox tool policy hides although they run
+  no command: `dashboard`, `show_widget`, `screen`, `sessions` and the Workboard plugin's
+  `workboard_*` (`tools.sandbox.tools.alsoAllow`). `extraConfig` can replace that list. OpenClaw
+  refuses it next to a `tools.sandbox.tools.allow` of your own; the gateway then starts without
+  it and logs `sandbox UI tools not allowed`;
 - builds OpenClaw's sandbox image, `openclaw-sandbox:trixie-slim`, in the background on boot
   when the node lacks it; it is not published. Until it is built, a chat's commands fail rather
   than run in the gateway. A custom `agents.defaults.sandbox.docker.image` is not built for you.

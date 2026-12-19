@@ -33,6 +33,14 @@ case "$case" in
     [ "$(key agents.defaults.sandbox.scope)" = '"session"' ] || bad "the chart batch does not set scope session"
     [ "$(key tools.elevated.enabled)" = 'false' ] || bad "the chart batch does not turn elevated off"
     grep -qF '/app/scripts/sandbox-image-build.sh' <<<"$launch" || bad "the launch wrapper does not build the sandbox image"
+    # The UI and Workboard tools come back in a non-fatal batch of their own, right after the
+    # chart's batch, so the extraConfig batch after it can replace the list.
+    ui="$(grep -o "\-\-batch-json '[^']*' || echo 'sandbox UI tools not allowed" <<<"$launch" \
+      | sed -n "s/^--batch-json '\(.*\)' || echo.*$/\1/p" || true)"
+    [ "$(jq -c . <<<"${ui:-null}")" = '[{"path":"tools.sandbox.tools.alsoAllow","value":["dashboard","show_widget","screen","sessions","workboard_*"]}]' ] \
+      || bad "the launch wrapper does not allow the UI tools in a non-fatal batch of their own"
+    [ "$(grep -o "\-\-batch-json '[^']*'" <<<"$launch" | grep -vxF -e "--batch-json '$batch'" | sed -n 1p)" = "--batch-json '$ui'" ] \
+      || bad "the UI tools batch is not the one right after the chart's batch"
     if [ "$case" = "oidc-sandbox" ]; then
       for r in member administrator; do
         [ "$(key gateway.roles | jq -r --arg r "$r" '.definitions[$r].sandbox')" = "required" ] \
@@ -44,6 +52,7 @@ case "$case" in
     grep -qF 'docker.sock' <<<"$vols" && bad "the gateway binds the Docker socket without sandbox.enabled"
     [ "$(yq -r '.services.gateway.user // "none"' "$out")" = "none" ] || bad "the gateway sets a user without sandbox.enabled"
     [ -z "$(key agents.defaults.sandbox.mode)" ] || bad "the chart batch sets a sandbox mode without sandbox.enabled"
+    grep -qF 'tools.sandbox.tools.alsoAllow' <<<"$launch" && bad "the launch wrapper allows sandbox tools without sandbox.enabled"
     ;;
 esac
 
