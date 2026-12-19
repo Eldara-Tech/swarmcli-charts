@@ -157,3 +157,21 @@ jobs:
           SWARMCLI="$PWD/.swarmcli-bin/swarmcli" \
           E2E_SWARM_INIT=1 \
           scripts/repo-apply-test.sh
+
+  # The one E2E check main's ruleset can require: the matrix jobs are named per chart,
+  # and GitHub's auto-merge, which Renovate uses, waits only for required checks.
+  # always(), not !cancelled(): a skipped required check counts as passing, so a
+  # cancelled run has to fail here instead.
+  e2e-result:
+    needs: [changes, prepare, e2e, repo-apply]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every E2E job to have passed or been skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for r in $RESULTS; do
+            case "$r" in success|skipped) ;; *) exit 1 ;; esac
+          done
