@@ -106,6 +106,15 @@ version: "3.9"
 {{- end }}
 {{- $set := printf "openclaw config set --batch-json '%s'" ($batch | toJson) }}
 {{- $cfg := printf "%s || { echo 'config set failed, running openclaw doctor --fix --non-interactive and retrying' >&2; openclaw doctor --fix --non-interactive; %s; } || { echo 'config set failed, aborting gateway start' >&2; exit 1; }" $set $set }}
+{{- /* sandbox: OpenClaw's sandbox tool policy also hides tools that run no command: the Control
+       UI's dashboard, widgets, panels and session list, and the Workboard plugin's tools. Allow
+       them back in a non-fatal batch of their own, before extraConfig so it can replace the list:
+       OpenClaw refuses alsoAllow next to a tools.sandbox.tools.allow, and the gateway must still
+       start then. */}}
+{{- if .Values.sandbox.enabled }}
+{{-   $ui := list (dict "path" "tools.sandbox.tools.alsoAllow" "value" (list "dashboard" "show_widget" "screen" "sessions" "workboard_*")) }}
+{{-   $cfg = printf "%s; openclaw config set --batch-json '%s' || echo 'sandbox UI tools not allowed, starting without them' >&2" $cfg ($ui | toJson) }}
+{{- end }}
 {{- /* extraConfig: the operator's own settings, applied after the chart's keys as a separate,
        non-fatal batch: a bad entry is logged and the gateway starts without it. The batch sits
        in single quotes, and compose interpolates "$". */}}
