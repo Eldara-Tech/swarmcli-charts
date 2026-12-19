@@ -77,9 +77,39 @@ jobs:
             echo "green=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Publish only what main has also deployed. A chart E2E covers is held back
+      # unless every one of its jobs passed in this commit's E2E push run, so one
+      # flaky chart holds back only itself. Fail-closed: no run, a run still going
+      # or a renamed job all hold. A chart E2E does not cover (renovate) keeps the
+      # Charts gate alone.
+      - name: Hold back charts whose E2E did not pass for this commit
+        id: e2e
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o /tmp/yq https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+          chmod +x /tmp/yq
+          run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/e2e.yml/runs?event=push&head_sha=${GITHUB_SHA}&per_page=1" \
+            --jq '.workflow_runs[0].id // empty')
+          jobs=""
+          if [ -n "$run" ]; then
+            jobs=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${run}/jobs?per_page=100" \
+              --jq '.jobs[] | "\(.name)\t\(.conclusion)"')
+          else
+            echo "::warning::No E2E push run found for ${GITHUB_SHA}; holding back every chart it covers."
+          fi
+          held=$(/tmp/yq -r '.include[] | [.chart, (.name // .chart)] | @tsv' .github/e2e-matrix.yaml |
+            while IFS=$'\t' read -r chart name; do
+              grep -qxF "e2e (${name})"$'\t'success <<<"$jobs" || echo "$chart"
+            done | sort -u | tr '\n' ' ')
+          echo "E2E did not pass for: ${held:-none}"
+          echo "held=${held}" >> "$GITHUB_OUTPUT"
+
       - name: Reconcile
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          E2E_HELD: ${{ steps.e2e.outputs.held }}
           DRY_RUN: ${{ inputs.dry_run || steps.gate.outputs.green != 'true' }}
         run: |
           set -euo pipefail

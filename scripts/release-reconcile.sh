@@ -30,6 +30,10 @@
 # unpublished (zammad sat unreleasable while its swarmcli floor was unshipped), so
 # starting a series stays a human act.
 #
+# A stale chart named in E2E_HELD (space-separated) is REPORTED, never released:
+# release-reconcile.yml lists there every chart whose E2E jobs did not all pass for
+# this commit. Unset, nothing is held, which is what a local run gets.
+#
 # Usage: scripts/release-reconcile.sh [--dry-run]
 #   Needs full history and tags (checkout with fetch-depth: 0, fetch-tags: true).
 #   Dispatching needs `gh` authenticated with actions:write; --dry-run needs neither.
@@ -46,6 +50,7 @@ case "${1:-}" in
 esac
 
 stale=()
+held=()
 
 for dir in charts/*/; do
   chart="$(basename "$dir")"
@@ -65,12 +70,26 @@ for dir in charts/*/; do
 
   echo "$chart: STALE since $tag"
   git diff --stat "$tag" HEAD -- "charts/$chart/" | sed 's/^/    /'
+  if [[ " ${E2E_HELD:-} " == *" $chart "* ]]; then
+    echo "    held back: its E2E did not pass for this commit"
+    held+=("$chart")
+    continue
+  fi
   stale+=("$chart")
 done
 
+if [ "${#held[@]}" -gt 0 ]; then
+  echo
+  echo "Held back until their E2E passes: ${held[*]}"
+fi
+
 if [ "${#stale[@]}" -eq 0 ]; then
   echo
-  echo "Everything published matches main. Nothing to release."
+  if [ "${#held[@]}" -eq 0 ]; then
+    echo "Everything published matches main. Nothing to release."
+  else
+    echo "Nothing else to release."
+  fi
   exit 0
 fi
 
