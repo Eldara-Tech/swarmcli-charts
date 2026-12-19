@@ -131,10 +131,10 @@
     { "matchFileNames": ["charts/zammad/**"], "semanticCommitScope": "zammad" },
 
     {
-      "description": "Merging a pin does not publish a chart — the chart version is a human judgement (an image patch can still warrant a chart minor), so releasing stays an explicit step.",
+      "description": "Merging a pin publishes nothing by itself: release-reconcile.yml releases a patch at its next daily run. The note says so, and how to release sooner, because the chart version is a human judgement (an image patch can still warrant a chart minor).",
       "matchFileNames": ["charts/**"],
       "prBodyNotes": [
-        "Merging this changes the chart's **default image** only. It does **not** publish a chart. Release it after merge:\n```bash\ngh workflow run release.yml -f chart=<chart> -f bump=patch\n```\nPrefer the dispatch over pushing tags by hand when releasing several charts at once: GitHub silently drops tag-push events beyond 3 tags per `git push`, which would leave some charts tagged but never published."
+        "Merging this changes the chart's **default image**. Nothing is published at merge: `release-reconcile.yml` releases a patch of this chart at its next daily run (05:43 UTC), once main's checks for it are green. To release sooner, or as a minor when the image change warrants one, dispatch it:\n```bash\ngh workflow run release.yml -f chart=<chart> -f bump=patch   # or minor\n```\nPrefer the dispatch over pushing tags by hand when releasing several charts at once: GitHub silently drops tag-push events beyond 3 tags per `git push`, which would leave some charts tagged but never published."
       ]
     }
   ]
