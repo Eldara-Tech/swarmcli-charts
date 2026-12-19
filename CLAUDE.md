@@ -160,7 +160,9 @@ what you want after merging a grouped Renovate PR that touched several charts.
 
 **Reconcile releases most changes by itself.** `release-reconcile.yml` (daily,
 05:43 UTC) dispatches a patch release for every chart whose `charts/<c>/` differs
-from its newest tag, once `Charts` is green for that `main` commit. Release by hand
+from its newest tag, once `Charts` is green for that `main` commit and, for a chart
+E2E covers, every one of its `e2e (…)` jobs passed in that commit's E2E run; a chart
+that has not is held back and retried the next day. Release by hand
 only to ship sooner, for a minor or major bump, or for a chart's first version,
 which reconcile never starts.
 
