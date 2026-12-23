@@ -1,0 +1,34 @@
+# Every backend external, each on a non-default port and an overlay of its own, so the RAGFLOW_*
+# overrides carry every address and RAGFlow joins every overlay (ci/e2e-setup.sh stands the five
+# servers up on these names, ports and overlays). The S3 endpoint's host name has an underscore,
+# which a stack's service name always has.
+database:
+  mode: external
+  host: ragflow-e2e-mariadb
+  port: 3307
+  network: ragflow-e2e-net-db
+elasticsearch:
+  mode: external
+  url: http://ragflow-e2e-es:9201
+  network: ragflow-e2e-net-es
+storage:
+  mode: external
+  endpoint: ragflow-e2e_s3:9002
+  bucket: ragflow-e2e
+  prefixPath: datasets
+  network: ragflow-e2e-net-s3
+kvrocks:
+  mode: external
+  host: ragflow-e2e-redis
+  port: 6380
+  db: 2
+  network: ragflow-e2e-net-kv
+nats:
+  mode: external
+  host: ragflow-e2e-nats
+  port: 4223
+  network: ragflow-e2e-net-nats
+exposure:
+  mode: published
+publish:
+  port: 18412

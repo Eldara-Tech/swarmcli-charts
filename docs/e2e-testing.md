@@ -304,6 +304,14 @@ Charts shipping these hooks today — `scripts/lint.sh` requires every chart wit
   overlays + a throwaway metadata database (PostgreSQL, or MySQL for the `mysql` fixture) and a
   password-protected `redis:7`. The `embedded-redis` fixture deliberately gets **no** Redis from
   the hook, so only the chart's own can make its celery worker healthy.
+- **ragflow** — the eight dummy secrets (the database password holds `"` and `$`) and the two
+  exporter secrets + the
+  `ragflow-data` node label + `traefik-public` for every fixture. For `external`, five
+  throwaway servers on non-default ports, each on an overlay of its own (`ragflow-e2e-net-*`):
+  MariaDB on 3307, Elasticsearch 9 on 9201, RustFS on 9002 as `ragflow-e2e_s3` (a host name with
+  `_`) with the `ragflow-e2e` bucket created, Redis on 6380 and NATS with JetStream on 4223.
+  `embedded` gets nothing beyond the secrets: the chart runs every backend itself, with metrics on,
+  and swarmcli creates the `monitoring` overlay the check scrapes the collector from.
 - **zammad** — the three operator secrets and nothing else: the `embedded-backing` fixture runs
   its own PostgreSQL, Redis, memcached and Elasticsearch, and one dummy password backs both
   sides of each pair (the embedded server reads the same secret the app does). It also turns
