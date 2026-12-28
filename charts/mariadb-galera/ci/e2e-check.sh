@@ -309,6 +309,14 @@ if [ "$case" = single-writer ]; then
   routes_to "$h1" "after $p3 was rebuilt from $h1"
   ticks_on "$p1" "$h1" "after $p3 was rebuilt from $h1"
 
+  # On in the writer's table but not scheduled, with another peer as its originator: what
+  # is left when a takeover reaches a peer in the instant the event fires there. Too rare to
+  # wait for, so made by hand. The controller must see that the event does not run.
+  q "$(cid_of "$p1")" "SET SESSION wsrep_on = OFF; ALTER DEFINER = 'app'@'%' EVENT e2e_galera.tick DISABLE ON SLAVE;
+    UPDATE mysql.event SET status = 'ENABLED', originator = 2 WHERE db = 'e2e_galera' AND name = 'tick'" >/dev/null
+  sleep 4   # past the last run before it, which ticks_on would take for a new one
+  ticks_on "$p1" "$h1" "with the event on but not scheduled on $h1"
+
   # Through all four changes of writer: never two peers in the same second, the disabled
   # event never ran, and the definer is still the app user on every peer.
   got="$(q "$(cid_of "$p1")" "SET SESSION wsrep_sync_wait=1; SELECT COUNT(*) FROM (SELECT FLOOR(UNIX_TIMESTAMP(at)) s FROM e2e_galera.ticks GROUP BY s HAVING COUNT(DISTINCT peer) > 1) d")"
@@ -339,7 +347,7 @@ if [ "$case" = single-writer ]; then
     grep -Fx "$want_m" <<<"$m" >/dev/null || { echo "  the controller's metrics lack '$want_m':"; grep -v '^#' <<<"$m" | sed 's/^/    /'; exit 1; }
   done
   got="$(sed -n 's/^mariadb_galera_events_takeovers_total //p' <<<"$m")"
-  [ "${got:-0}" -ge 6 ] || { echo "  the controller counted '$got' takeovers through six changes of writer"; exit 1; }
+  [ "${got:-0}" -ge 7 ] || { echo "  the controller counted '$got' takeovers through six changes of writer and one event not scheduled"; exit 1; }
 
   # An app in a stack of its own, as a user deploys one: the client alias over the
   # shared overlay, its password from the secret. The chart publishes no port.
