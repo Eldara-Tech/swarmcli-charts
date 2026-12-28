@@ -105,6 +105,12 @@ console:
     # process-wide: RustFS's event and audit webhooks and Object Lambda targets may then
     # reach that origin too. A provider on a public address needs neither.
     allowPrivateIdp: false
+    # RustFS refuses a provider on http://, and an https:// one whose discovery document
+    # names an http:// endpoint. true accepts both: the client secret, the login codes and
+    # the keys RustFS verifies a login with then cross the network unencrypted, so whoever
+    # can read or alter that traffic can log into the console as anyone. A Swarm overlay
+    # does not encrypt it either, unless created with --opt encrypted. For testing.
+    allowInsecureHttp: false
     clientId: rustfs
     # EXTERNAL Swarm secret holding the client secret. Pre-create it:
     #   printf '%s' '<client secret>' | docker secret create rustfs-oidc-client-secret -

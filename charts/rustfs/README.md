@@ -417,6 +417,14 @@ which names no policy, and a user in any group that is not a policy is refused.
   needs no flag. If the discovery document names endpoints on another private origin,
   set `RUSTFS_OUTBOUND_ALLOW_ORIGINS` in `extraEnv` to the full comma-separated list;
   it replaces the chart's.
+- **A provider on `http://`** is refused, by RustFS and by the chart before it deploys
+  anything. Serve the provider over `https://`. **Upgrading from chart 0.4.x with an
+  `http://` `configUrl`**, the upgrade stops with that message and the running release stays
+  as it is. `console.oidc.allowInsecureHttp: true` accepts `http://`, for the discovery
+  document and the endpoints it names: the client secret, the login codes and the keys
+  RustFS verifies a login with then cross the network unencrypted, and whoever can read or
+  alter that traffic can log into the console as anyone. An overlay network does not
+  encrypt it either, unless created with `--opt encrypted`. Keep it to testing.
 - **A provider RustFS could not read at start.** RustFS reads the discovery document
   once, at start (each peer at its own, in distributed mode). It retries in the
   background only after no connection, a timeout, a 5xx, 408 or 429. Any other answer
@@ -844,6 +852,7 @@ ignores it, except where its description says it is refused.
 | `console.oidc.enabled` | `false` | Console single sign-on through an OpenID Connect provider (needs `console.enabled`) |
 | `console.oidc.configUrl` | `""` | The provider's discovery document URL (required when enabled) |
 | `console.oidc.allowPrivateIdp` | `false` | Allow-list the origin of `configUrl` for a provider on a private address (process-wide) |
+| `console.oidc.allowInsecureHttp` | `false` | Accept a provider on `http://`, unencrypted (for testing) |
 | `console.oidc.clientId` | `rustfs` | Client ID |
 | `console.oidc.clientSecretSecret` | `rustfs-oidc-client-secret` | External secret holding the client secret |
 | `console.oidc.browserUrl` | `""` | Console public base URL for the callback; `""` = from `console.ingress` when routed, required otherwise |
