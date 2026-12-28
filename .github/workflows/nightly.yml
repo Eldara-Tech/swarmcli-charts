@@ -136,7 +136,9 @@ jobs:
             echo "::warning::${{ matrix.chart }} floor is ahead of the latest release — skipping its e2e."
           fi
 
-      # Same invocation as e2e.yml, against the downloaded release binary.
+      # Same invocation as e2e.yml, against the downloaded release binary, but without
+      # E2E_FULL_WINDOW: this is the run where every fixture sits out its chart's whole monitor
+      # window, so a task that dies minutes after it was healthy is caught here.
       - name: Deploy + verify (${{ matrix.chart }})
         if: steps.gate.outputs.run == 'true'
         run: |

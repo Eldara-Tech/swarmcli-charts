@@ -30,7 +30,7 @@ parallel and in isolation). Each job runs a **curated fixture subset** (via `E2E
 below) — the cheap "does it deploy and come up" smoke — while the **full** local
 `make e2e` still runs *every* fixture. It stays fork-safe because it uses only public
 images and dummy on-runner secrets, never a repo secret. **Add a chart to CI** with one
-`matrix.include` line `{chart, cases, timeout}`, plus `ci/e2e-setup.sh` /
+`matrix.include` line `{chart, cases, full, timeout}`, plus `ci/e2e-setup.sh` /
 `ci/e2e-teardown.sh` (see [Setup / teardown hooks](#setup--teardown-hooks-cie2e-setupsh))
 only if the chart needs external resources — charts that converge solo (whoami,
 swarm-cronjob) need no hooks.
@@ -88,6 +88,11 @@ Tunables (env vars):
   curated subset per chart; run one case locally with e.g.
   `E2E_CASES=default make e2e CHART=redis`. A set `E2E_CASES` that matches no fixture for
   a chart fails loudly (guards against a typo silently passing green).
+- `E2E_FULL_WINDOW` — the cases that sit out the chart's whole `healthcheck.monitor`; every
+  other case gets 30 seconds. Unset ⇒ all of them sit it out. `--wait` holds a release for that
+  window however soon it is healthy, so `E2E_FULL_WINDOW=default make e2e CHART=keycloak` takes
+  a fraction of the time. `e2e.yml` sets it from the matrix's `full`; `nightly.yml` does not, so
+  a task that dies late in its window is still caught within a day.
 
 ## What `make e2e` does
 
