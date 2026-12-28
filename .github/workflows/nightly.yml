@@ -173,10 +173,13 @@ jobs:
           scripts/repo-apply-test.sh
 
   # Surface a scheduled failure as a single tracking issue (updated, not
-  # duplicated). Skipped on manual dispatch so testing this workflow is quiet.
+  # duplicated). Skipped on manual dispatch so testing this workflow is quiet. A job that
+  # hits its timeout-minutes counts as cancelled, not failed, so failure() alone misses it.
   notify:
     needs: [render, integration, prepare, e2e, repo-apply]
-    if: failure() && github.event_name == 'schedule'
+    if: >-
+      always() && github.event_name == 'schedule'
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-latest
     permissions:
       contents: read

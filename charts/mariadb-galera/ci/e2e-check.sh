@@ -1011,8 +1011,10 @@ if [ "$case" = lifecycle ]; then
   docker service update --detach --force "$second" >/dev/null
   st=""
   for _ in $(seq 1 90); do
+    # Empty is not a state: Swarm clears the last update's status when it accepts a new one and
+    # sets it again only once the rollout starts.
     now_upd="$(upd)"
-    if [ "$now_upd" != "$before_upd" ]; then
+    if [ -n "$now_upd" ] && [ "$now_upd" != "$before_upd" ]; then
       st="${now_upd##* }"
       [ "$st" = updating ] || break
     fi
