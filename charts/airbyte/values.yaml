@@ -28,7 +28,7 @@ workloadApiServer:
 manifestServer:
   image:
     repository: airbyte/manifest-server
-    tag: "7.50.5"
+    tag: "7.53.0"
 cron:
   image:
     repository: airbyte/cron
@@ -62,12 +62,12 @@ redis:
 temporal:
   image:
     repository: temporalio/temporal
-    tag: "1.10.2"
+    tag: "1.11.0"
 # The bundled S3 store, deployed only while storage.endpoint is empty.
 rustfs:
   image:
     repository: rustfs/rustfs
-    tag: "1.0.7"
+    tag: "1.1.0"
 
 # Leave empty for released charts: Chart.Version rotates the immutable config.
 # For a local upgrade after changing files/FakeK8s.java, set a new value such as

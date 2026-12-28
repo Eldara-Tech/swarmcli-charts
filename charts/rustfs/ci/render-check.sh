@@ -227,6 +227,8 @@ if [ "$case" = "oidc" ]; then
     || bad "case $case: RUSTFS_BROWSER_REDIRECT_URL is not derived from console.ingress (got '$(env_ RUSTFS_BROWSER_REDIRECT_URL)') — the login would fail"
   [ "$(env_ RUSTFS_IDENTITY_OPENID_REDIRECT_URI_DYNAMIC)" = "off" ] \
     || bad "case $case: RUSTFS_IDENTITY_OPENID_REDIRECT_URI_DYNAMIC is not off — without a callback base RustFS would take it from the request's Host header"
+  [ "$(env_ RUSTFS_IDENTITY_OPENID_ALLOW_INSECURE_TRANSPORT)" = "true" ] \
+    || bad "case $case: console.oidc.allowInsecureHttp does not set RUSTFS_IDENTITY_OPENID_ALLOW_INSECURE_TRANSPORT — RustFS would refuse the http:// provider"
   [ "$(env_ RUSTFS_OUTBOUND_ALLOW_ORIGINS)" = "http://rustfs-e2e-idp:8080" ] \
     || bad "case $case: RUSTFS_OUTBOUND_ALLOW_ORIGINS is not the origin of console.oidc.configUrl (got '$(env_ RUSTFS_OUTBOUND_ALLOW_ORIGINS)') — RustFS would refuse the provider on its overlay address"
   [ "$(q "$svc.secrets[2]")" = "rustfs-oidc-client-secret" ] && [ "$(q '.secrets."rustfs-oidc-client-secret".external')" = "true" ] \
@@ -256,7 +258,8 @@ else
   for v in RUSTFS_IDENTITY_OPENID_CONFIG_URL RUSTFS_IDENTITY_OPENID_CLIENT_ID RUSTFS_IDENTITY_OPENID_REDIRECT_URI_DYNAMIC \
            RUSTFS_IDENTITY_OPENID_DISPLAY_NAME RUSTFS_BROWSER_REDIRECT_URL RUSTFS_OUTBOUND_ALLOW_ORIGINS \
            RUSTFS_IDENTITY_OPENID_SCOPES RUSTFS_IDENTITY_OPENID_GROUPS_CLAIM RUSTFS_IDENTITY_OPENID_ROLES_CLAIM \
-           RUSTFS_IDENTITY_OPENID_EMAIL_CLAIM RUSTFS_IDENTITY_OPENID_USERNAME_CLAIM; do
+           RUSTFS_IDENTITY_OPENID_EMAIL_CLAIM RUSTFS_IDENTITY_OPENID_USERNAME_CLAIM \
+           RUSTFS_IDENTITY_OPENID_ALLOW_INSECURE_TRANSPORT; do
     [ "$(env_ "$v")" = "null" ] || bad "case $case: $v is set although oidc is off"
   done
   [ "$(q "$svc.secrets | length")" = "2" ] || bad "case $case: a third secret is mounted although oidc is off"
@@ -460,6 +463,17 @@ if [ "$case" = "default" ]; then
     --set 'console.oidc.configUrl=https://kc.example.com/realms/my%20realm/.well-known/openid-configuration' \
     && [ "$(yq -r "$svc.environment.RUSTFS_OUTBOUND_ALLOW_ORIGINS" "$tmp")" = "https://kc.example.com" ] \
     || bad "a configUrl with a percent-encoded path was refused or allow-listed wrongly: $(tr '\n' ' ' <"$tmp.err")"
+  # Plain http is opt-in: refused without console.oidc.allowInsecureHttp, and an https
+  # provider never gets RustFS's switch unless asked (its discovery document may name http
+  # endpoints).
+  refused 'console.oidc.configUrl is http://' "${kco[@]}" --set console.oidc.configUrl=http://kc:8080/realms/r
+  insecure="$svc.environment.RUSTFS_IDENTITY_OPENID_ALLOW_INSECURE_TRANSPORT"
+  render "${kco[@]}" && [ "$(yq -r "$insecure" "$tmp")" = "null" ] \
+    || bad "an https provider was refused, or RustFS is told to accept http without console.oidc.allowInsecureHttp: $(tr '\n' ' ' <"$tmp.err")"
+  render "${kco[@]}" --set console.oidc.allowInsecureHttp=true && [ "$(yq -r "$insecure" "$tmp")" = "true" ] \
+    || bad "console.oidc.allowInsecureHttp was refused or not passed on for an https provider: $(tr '\n' ' ' <"$tmp.err")"
+  refused 'extraEnv: RUSTFS_IDENTITY_OPENID_ALLOW_INSECURE_TRANSPORT is set by the chart from console.oidc.allowInsecureHttp' \
+    "${kco[@]}" --set extraEnv.RUSTFS_IDENTITY_OPENID_ALLOW_INSECURE_TRANSPORT=x
   refused 'console.oidc.browserUrl must be scheme://host[:port] only' "${kco[@]}" --set console.oidc.browserUrl=https://c.example.com/console
   refused 'console.oidc.browserUrl must be scheme://host[:port] only' "${kco[@]}" --set console.oidc.browserUrl=https://c.example.com//
   # A trailing / is accepted: RustFS strips it from the callback base.

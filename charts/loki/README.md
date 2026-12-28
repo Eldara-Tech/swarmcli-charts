@@ -57,8 +57,9 @@ the API behind it. Turn it on deliberately, and read `shipper.*` in
 [Values](#values) first.
 
 Alloy reads logs through the Docker API, so containers must use a log driver the
-API can read back — the default `json-file`, or `local`. A container using the
-Loki log-driver plugin below is invisible to it (and does not need it).
+API can read back: the default `json-file`, `local`, or the Loki log-driver plugin
+below, which keeps a local copy unless `no-file: "true"` is set. If that plugin
+pushes to the same Loki, each line is stored twice, under different labels.
 
 ### 2. The Docker `loki` log-driver plugin
 
@@ -81,7 +82,21 @@ logging:
   options:
     loki-url: "http://127.0.0.1:3100/loki/api/v1/push"
     loki-external-labels: "service={{.Name}}"
+    loki-retries: "2"
+    loki-max-backoff: "1s"
+    loki-timeout: "1s"
 ```
+
+> **Keep the last three options, or a container freezes when Loki is down.** By
+> default the driver retries each batch for minutes. After about 1 MB of output the
+> process itself blocks on its next write until Loki is back, and `docker rm -f` may
+> hang. With these options the driver gives up on a batch after a few seconds: lines
+> written while Loki is down are missing in Loki but stay in `docker logs`.
+> `mode: non-blocking` also keeps the process running, but `docker logs` then misses
+> those lines too.
+
+Before you remove a Loki for good, move every container that pushes to it off the
+driver, or make sure it has these options.
 
 ### 3. Applications pushing themselves
 

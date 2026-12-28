@@ -244,6 +244,10 @@ logging:
   options:
     loki-url: http://127.0.0.1:3100/loki/api/v1/push
     loki-external-labels: "app=traefik"
+    # Without these three, Traefik freezes when Loki is down (see the loki chart).
+    loki-retries: "2"
+    loki-max-backoff: "1s"
+    loki-timeout: "1s"
 ```
 
 The URL is a **host** address, not a service name: a log-driver plugin runs in the

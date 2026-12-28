@@ -294,7 +294,8 @@ for n in $PEERS; do
       && [ "$(env_ "$n" RUSTFS_BROWSER_REDIRECT_URL)" = "https://rustfs-cluster-console.e2e.test" ] \
       && [ "$(env_ "$n" RUSTFS_IDENTITY_OPENID_REDIRECT_URI_DYNAMIC)" = "off" ] \
       && [ "$(env_ "$n" RUSTFS_OUTBOUND_ALLOW_ORIGINS)" = "http://rustfs-e2e-idp:8080" ] \
-      || bad "case $case: peer $n's OIDC settings are not console.oidc.* (config URL, client id, label, scopes and claims, callback base, no dynamic redirect, the provider's origin allow-listed)"
+      && [ "$(env_ "$n" RUSTFS_IDENTITY_OPENID_ALLOW_INSECURE_TRANSPORT)" = "true" ] \
+      || bad "case $case: peer $n's OIDC settings are not console.oidc.* (config URL, client id, label, scopes and claims, callback base, no dynamic redirect, the provider's origin allow-listed, http accepted)"
     [ "$(q "$(p "$n").secrets[2]")" = "rustfs-oidc-client-secret" ] || bad "case $case: peer $n does not mount the OIDC client secret"
     grep -F 'done; f=/run/secrets/rustfs-oidc-client-secret; RUSTFS_IDENTITY_OPENID_CLIENT_SECRET="$$(cat "$$f" 2>/dev/null || true)"; if [ -z "$$RUSTFS_IDENTITY_OPENID_CLIENT_SECRET" ]; then echo' <<<"$script" >/dev/null \
       && grep -F 'export RUSTFS_IDENTITY_OPENID_CLIENT_SECRET;' <<<"$script" >/dev/null \
@@ -322,7 +323,8 @@ for n in $PEERS; do
     for v in RUSTFS_IDENTITY_OPENID_CONFIG_URL RUSTFS_IDENTITY_OPENID_CLIENT_ID RUSTFS_IDENTITY_OPENID_REDIRECT_URI_DYNAMIC \
              RUSTFS_IDENTITY_OPENID_DISPLAY_NAME RUSTFS_BROWSER_REDIRECT_URL RUSTFS_OUTBOUND_ALLOW_ORIGINS \
              RUSTFS_IDENTITY_OPENID_SCOPES RUSTFS_IDENTITY_OPENID_GROUPS_CLAIM RUSTFS_IDENTITY_OPENID_ROLES_CLAIM \
-             RUSTFS_IDENTITY_OPENID_EMAIL_CLAIM RUSTFS_IDENTITY_OPENID_USERNAME_CLAIM; do
+             RUSTFS_IDENTITY_OPENID_EMAIL_CLAIM RUSTFS_IDENTITY_OPENID_USERNAME_CLAIM \
+             RUSTFS_IDENTITY_OPENID_ALLOW_INSECURE_TRANSPORT; do
       [ "$(env_ "$n" "$v")" = "null" ] || bad "case $case: peer $n sets $v although oidc is off"
     done
     [ "$(q "$(p "$n").secrets | length")" = "2" ] || bad "case $case: peer $n mounts a third secret although oidc is off"
@@ -518,6 +520,7 @@ if [ "$case" = "default" ]; then
   refused 'console.ingress.host is required' --set console.enabled=true --set console.exposure.mode=traefik
   refused 'console.port must differ from s3.port' --set console.enabled=true --set console.port=9000
   refused 'console.oidc.enabled needs console.enabled' --set console.oidc.enabled=true --set console.oidc.configUrl=$kc
+  refused 'console.oidc.configUrl is http://' "${kco[@]}" --set console.oidc.configUrl=http://kc:8080/realms/r
   refused 'console.oidc.browserUrl is required' --set console.enabled=true --set console.oidc.enabled=true --set console.oidc.configUrl=$kc
   refused 'extraEnv: RUSTFS_IDENTITY_OPENID_REDIRECT_URI is not an OIDC setting extraEnv may tune' "${kco[@]}" --set extraEnv.RUSTFS_IDENTITY_OPENID_REDIRECT_URI=x
 

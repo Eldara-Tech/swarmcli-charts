@@ -74,6 +74,11 @@
 {{- if and $oidc (not (regexMatch `^https?://[^/?#@,%\\\s]+(/\S*)?$` .Values.console.oidc.configUrl)) -}}
 {{-   fail (printf "console.oidc.configUrl must be the http(s) URL of the provider's discovery document when console.oidc.enabled (got %q)" .Values.console.oidc.configUrl) -}}
 {{- end -}}
+{{- /* RustFS refuses a provider on http://, and the login then fails with nothing but an
+       error in the log, so the chart refuses it before anything is deployed. */}}
+{{- if and $oidc (hasPrefix "http://" .Values.console.oidc.configUrl) (not .Values.console.oidc.allowInsecureHttp) -}}
+{{-   fail (printf "console.oidc.configUrl is http:// (%s): the client secret, the login codes and the keys that verify a login would cross the network unencrypted, and RustFS refuses such a provider. Use https://, or accept that risk with console.oidc.allowInsecureHttp: true" .Values.console.oidc.configUrl) -}}
+{{- end -}}
 {{- if and $oidc (not (has "openid" (splitList "," (nospace .Values.console.oidc.scopes)))) -}}
 {{-   fail (printf "console.oidc.scopes must include openid: RustFS refuses the provider without it, and the console has no single sign-on (got %q)" .Values.console.oidc.scopes) -}}
 {{- end -}}
@@ -99,7 +104,7 @@
        policy claim, its prefix, a role policy and whether the button shows, and only with
        console.oidc.enabled. RustFS maps only some MINIO_IDENTITY_OPENID_ names and ignores
        the rest, so that spelling is refused. */}}
-{{- $oidcOwned := dict "SCOPES" "scopes" "GROUPS_CLAIM" "groupsClaim" "ROLES_CLAIM" "rolesClaim" "EMAIL_CLAIM" "emailClaim" "USERNAME_CLAIM" "usernameClaim" }}
+{{- $oidcOwned := dict "SCOPES" "scopes" "GROUPS_CLAIM" "groupsClaim" "ROLES_CLAIM" "rolesClaim" "EMAIL_CLAIM" "emailClaim" "USERNAME_CLAIM" "usernameClaim" "ALLOW_INSECURE_TRANSPORT" "allowInsecureHttp" }}
 {{- range $k, $v := .Values.extraEnv }}
 {{-   if not (regexMatch "^[A-Za-z_][A-Za-z0-9_]*$" $k) }}
 {{-     fail (printf "extraEnv: %q is not an environment variable name (letters, digits and _, not starting with a digit)" $k) }}
@@ -425,6 +430,11 @@ services:
       RUSTFS_IDENTITY_OPENID_ROLES_CLAIM: {{ $.Values.console.oidc.rolesClaim | quote }}
       RUSTFS_IDENTITY_OPENID_EMAIL_CLAIM: {{ $.Values.console.oidc.emailClaim | quote }}
       RUSTFS_IDENTITY_OPENID_USERNAME_CLAIM: {{ $.Values.console.oidc.usernameClaim | quote }}
+{{- if $.Values.console.oidc.allowInsecureHttp }}
+      # console.oidc.allowInsecureHttp: RustFS accepts http:// for the provider's discovery
+      # document and for the endpoints it names. Unset, it refuses both.
+      RUSTFS_IDENTITY_OPENID_ALLOW_INSECURE_TRANSPORT: "true"
+{{- end }}
       # A backstop: RustFS takes the login callback from RUSTFS_BROWSER_REDIRECT_URL below,
       # and with this off it never falls back to the request's X-Forwarded-Proto and Host,
       # which the client controls, on either listener.

@@ -103,7 +103,7 @@ valkey:
   # embedded only. Kept fresh by Renovate.
   image:
     repository: valkey/valkey
-    tag: "9.2.1-alpine"
+    tag: "9.2.2-alpine"
 
 # settings.yml, merged over the chart's own: use_default_settings (upstream's defaults for
 # everything not named here, minus the ahmia and torch engines, which need Tor) and
