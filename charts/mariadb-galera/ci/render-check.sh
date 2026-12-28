@@ -238,6 +238,8 @@ if [ "$case_name" = "single-writer" ]; then
   on="$( { grep -nF '"$$as ENABLE"' <<<"$ccmd" || true; } | cut -d: -f1)"
   [ -n "$off" ] && [ -n "$on" ] && [ "$off" -lt "$on" ] \
     || err "$c: does not turn an event off on the other peers, locally, before turning it on on the writer"
+  grep -Fq "IF(STATUS = 'ENABLED' AND ORIGINATOR <> @@server_id, 'STALE', STATUS)" <<<"$ccmd" \
+    || err "$c: takes an event the writer holds as on, but from another peer's takeover, for one that runs"
   grep -Fq '[ "$$type" != RECURRING ]' <<<"$ccmd" \
     || err "$c: would move a one-time event, which runs again on the peer it moves to"
   if yq -r ".services.\"$c\".networks // [] | .[]" "$f" | grep -xF monitoring >/dev/null; then

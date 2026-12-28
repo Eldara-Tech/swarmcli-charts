@@ -670,6 +670,10 @@ What each case comes to:
 - **Peer restart or full state transfer.** A rebuilt peer starts with the event
   disabled (see *Scheduled events*). If that peer is the writer, the controller turns
   the event on again.
+- **Event on, but not running.** When a move reaches the peer that ran the event in the
+  instant the event fires there, MariaDB can leave it `ENABLED` on that peer without
+  scheduling it. Its `ORIGINATOR` is then another peer. Once that peer is the writer,
+  the controller turns the event on again.
 - **Missed runs.** A run that fell due while the writer changed is skipped, and
   MariaDB never makes one up. The controller logs it, e.g. `app.weekly_closing was
   due at 2026-11-08 02:00:00 (Europe/Budapest) while the writer changed from peer 1

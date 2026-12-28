@@ -780,7 +780,11 @@ services:
               where="EVENT_SCHEMA = $$(lit "$$schema") AND EVENT_NAME = $$(lit "$$name")"
               # One field separator that no value contains: read with a whitespace IFS, an empty
               # field would shift every field after it.
-              row="$$(sql "$$w" "SELECT CONCAT_WS(CHAR(31), EVENT_TYPE, STATUS, DEFINER, CHARACTER_SET_CLIENT, COLLATION_CONNECTION, ORIGINATOR, IFNULL(LAST_EXECUTED, ''), IFNULL(INTERVAL_VALUE, ''), IFNULL(INTERVAL_FIELD, ''), TIME_ZONE) FROM information_schema.EVENTS WHERE $$where" 2>/dev/null || true)"
+              # STALE: on in the table, but not scheduled. A peer writes ENABLED back each time
+              # an event fires, also over the turn-off that another peer's takeover has just
+              # replicated to it. The originator is then still that other peer, so an event that
+              # is on here but not from here is turned on again.
+              row="$$(sql "$$w" "SELECT CONCAT_WS(CHAR(31), EVENT_TYPE, IF(STATUS = 'ENABLED' AND ORIGINATOR <> @@server_id, 'STALE', STATUS), DEFINER, CHARACTER_SET_CLIENT, COLLATION_CONNECTION, ORIGINATOR, IFNULL(LAST_EXECUTED, ''), IFNULL(INTERVAL_VALUE, ''), IFNULL(INTERVAL_FIELD, ''), TIME_ZONE) FROM information_schema.EVENTS WHERE $$where" 2>/dev/null || true)"
               if [ -z "$$row" ]; then
                 misplaced=$$((misplaced + 1)); note "$$e" "$$e does not exist on peer $$writer, the writer; nothing runs it there"; continue
               fi
