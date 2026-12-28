@@ -33,10 +33,16 @@ mkdir -p "$DEST"
 DEST="$(cd "$DEST" && pwd)"
 SRC="$DEST/src"
 
-# Re-clone fresh each time so we always build the requested ref (cheap, shallow).
-rm -rf "$SRC"
+# Re-clone fresh each time so we always build the requested ref (cheap, shallow). With
+# retries: a refused or reset connection to github.com failed whole e2e jobs.
 echo "Cloning swarmcli ($REF) ..." >&2
-git clone --depth 1 --branch "$REF" "$REPO_URL" "$SRC" >&2
+for try in 1 2 3; do
+  rm -rf "$SRC"
+  git clone --depth 1 --branch "$REF" "$REPO_URL" "$SRC" >&2 && break
+  [ "$try" = 3 ] && exit 1
+  echo "git clone failed, retrying in 10s ..." >&2
+  sleep 10
+done
 
 echo "Building swarmcli ..." >&2
 # proxy.golang.org now and then resets a module download mid-stream ("stream error: ...

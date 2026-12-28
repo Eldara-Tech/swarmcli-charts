@@ -13,7 +13,8 @@
 # Per chart, per fixture:
 #   0. setup     -> run charts/<chart>/ci/e2e-setup.sh if present (optional) — provision
 #                   external prerequisites swarmcli won't (secrets, node labels, a backend)
-#   1. install   -> swarmcli charts install <release> <chart> --wait (deploy AND converge)
+#   1. install   -> swarmcli charts install <release> <chart> --wait (deploy AND converge),
+#                   with the extra arguments charts/<chart>/ci/e2e-args.sh prints, one per line
 #   2. smoke     -> run charts/<chart>/ci/e2e-check.sh if present (optional)
 #   3. teardown  -> swarmcli uninstall --purge-volumes + ci/e2e-teardown.sh (always)
 #
@@ -56,6 +57,65 @@ TIMEOUT="${E2E_TIMEOUT:-3m}"
 # unset/empty => every fixture runs (the `make e2e` default). CI passes a curated subset
 # per chart (dropping fixtures that need a host plugin or a second DB engine).
 CASES="${E2E_CASES:-}"; CASES="${CASES//,/ }"
+
+# Every `docker` call here and in the ci/e2e-*.sh hooks goes through this wrapper. It
+# changes two commands that can fail a run without the chart being at fault:
+#   service logs — can hang for good after a service's task was replaced (moby#41733), which
+#                  held a job until its 75-minute cap. Bounded here; on a hang the logs come
+#                  from the service's containers instead, all of which are on this one node.
+#                  They then lack the "<task>@<node> |" prefix, as with --raw.
+#   network rm   — returns before an overlay is gone from the node: it lingers until its last
+#                  container has stopped. The next fixture's `network create` is refused
+#                  meanwhile, and its services attach to the dead ID ("network … not found").
+#                  So wait until the name is free.
+docker() {
+  case "${1:-} ${2:-}" in
+    "service logs") _docker_service_logs "$@" ;;
+    "network rm") _docker_network_rm "$@" ;;
+    *) command docker "$@" ;;
+  esac
+}
+
+_docker_service_logs() {
+  command -v timeout >/dev/null 2>&1 || { command docker "$@"; return; }
+  local svc="${*: -1}" tmp rc=0 a args=() value="" c
+  tmp="$(mktemp -d)"
+  # A caller that merged the two streams gets them merged in order, any other one apart.
+  if [ /dev/fd/1 -ef /dev/fd/2 ]; then ln -s out "$tmp/err"; fi
+  timeout "${E2E_LOGS_TIMEOUT:-60}" docker "$@" >>"$tmp/out" 2>>"$tmp/err" || rc=$?
+  if [ "$rc" -eq 124 ]; then
+    rc=0
+    : >"$tmp/out"; : >"$tmp/err"
+    for a in "${@:3:$#-3}"; do
+      case "$value$a" in
+        --raw|--no-trunc|--no-resolve|--no-task-ids) ;;     # `docker logs` has none of these
+        --since|--tail|-n) args+=("$a"); value="value of $a: " ;;
+        *) args+=("$a"); value="" ;;
+      esac
+    done
+    for c in $(command docker ps -aq --filter "label=com.docker.swarm.service.name=$svc" | tac); do
+      command docker logs ${args[@]+"${args[@]}"} "$c" >>"$tmp/out" 2>>"$tmp/err" || rc=$?
+    done
+    echo "   note: docker service logs $svc hung; read its containers' logs instead" >>"$tmp/err"
+  fi
+  cat "$tmp/out"
+  [ -L "$tmp/err" ] || cat "$tmp/err" >&2
+  rm -rf "$tmp"
+  return "$rc"
+}
+
+_docker_network_rm() {
+  command docker "$@" || return
+  local net i
+  for net in "${@:3}"; do
+    for i in $(seq 1 120); do
+      command docker network inspect "$net" >/dev/null 2>&1 || break
+      [ "$i" -lt 120 ] || echo "   note: network $net is still on this node 2 minutes after its removal" >&2
+      sleep 1
+    done
+  done
+}
+export -f docker _docker_service_logs _docker_network_rm
 
 # Tear a fixture down: remove the release stack, then run the chart's optional
 # ci/e2e-teardown.sh to clean up whatever ci/e2e-setup.sh provisioned OUTSIDE the
@@ -110,7 +170,7 @@ for chart in "${charts[@]}"; do
   # bit is not run and nothing says so. For e2e-check.sh that is the worst shape a
   # check can take: the fixture converges, no smoke test runs, and the case reports OK.
   # A hook that is present is meant to run, so refuse instead of skipping it.
-  for hook in e2e-setup.sh e2e-check.sh e2e-teardown.sh; do
+  for hook in e2e-setup.sh e2e-args.sh e2e-check.sh e2e-teardown.sh; do
     if [ -f "$dir/ci/$hook" ] && [ ! -x "$dir/ci/$hook" ]; then
       echo "ERROR: $chart ci/$hook is not executable and would be silently skipped — chmod +x it"
       fail=1
@@ -163,7 +223,17 @@ for chart in "${charts[@]}"; do
     # install (bad manifest, failed pre-flight) or a rollout that never settled;
     # swarmcli's own message distinguishes them, so it is printed either way.
     ok=1
-    if ! out="$("$SWARMCLI" charts install "$release" "./$dir" -f "$vf" \
+    args=()
+    if [ -x "$dir/ci/e2e-args.sh" ]; then
+      if ! extra="$("$dir/ci/e2e-args.sh" "$release" "$dir" "$case")"; then
+        echo "   FAIL: args hook"
+        teardown_case "$release" "$dir" "$case"
+        fail=1
+        continue
+      fi
+      while IFS= read -r arg; do [ -z "$arg" ] || args+=("$arg"); done <<<"$extra"
+    fi
+    if ! out="$("$SWARMCLI" charts install "$release" "./$dir" -f "$vf" ${args[@]+"${args[@]}"} \
       --wait --timeout "$TIMEOUT" 2>&1)"; then
       ok=0
       echo "   FAIL: install did not succeed within $TIMEOUT"

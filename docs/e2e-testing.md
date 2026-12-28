@@ -211,6 +211,16 @@ two **optional**, executable per-chart hooks the harness runs around each fixtur
   exactly what setup created, but **leave shared overlays** like `traefik-public`
   (other releases use them).
 
+A third optional hook, `charts/<name>/ci/e2e-args.sh <release> <chart-dir> <case>`, prints
+extra `swarmcli charts install` arguments, one per line, for what depends on the machine
+rather than the fixture. traefik's moves HTTPS to `:8443` where something already holds
+`:443`, as GitHub does on some of its runners (actions/runner-images#15496).
+
+In all of these hooks `docker` is a wrapper from `scripts/e2e-test.sh` that changes two
+commands. `docker service logs` gives up after 60 seconds (`E2E_LOGS_TIMEOUT`) and reads the
+service's containers instead, because it can hang for good (moby#41733). `docker network rm`
+returns only once the network is gone from the node, so the next fixture can create it again.
+
 Create a helper service with `docker service create --detach`, then wait for it in a
 bounded loop that fails loudly (`charts/airbyte/ci/e2e-setup.sh`). Without `--detach`
 the command waits for convergence, so an image that can never be pulled blocks it
