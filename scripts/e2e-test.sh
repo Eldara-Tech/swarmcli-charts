@@ -62,8 +62,8 @@ CASES="${E2E_CASES:-}"; CASES="${CASES//,/ }"
 # changes two commands that can fail a run without the chart being at fault:
 #   service logs — can hang for good after a service's task was replaced (moby#41733), which
 #                  held a job until its 75-minute cap. Bounded here; on a hang the logs come
-#                  from the service's containers instead, all of which are on this one node.
-#                  They then lack the "<task>@<node> |" prefix, as with --raw.
+#                  from the service's containers instead, all of which are on this one node,
+#                  with the "<task>@<node> |" prefix that some checks read, unless --raw.
 #   network rm   — returns before an overlay is gone from the node: it lingers until its last
 #                  container has stopped. The next fixture's `network create` is refused
 #                  meanwhile, and its services attach to the dead ID ("network … not found").
@@ -78,7 +78,7 @@ docker() {
 
 _docker_service_logs() {
   command -v timeout >/dev/null 2>&1 || { command docker "$@"; return; }
-  local svc="${*: -1}" tmp rc=0 a args=() value="" c
+  local svc="${*: -1}" tmp rc=0 a args=() value="" c raw="" trunc=1 task
   tmp="$(mktemp -d)"
   # A caller that merged the two streams gets them merged in order, any other one apart.
   if [ /dev/fd/1 -ef /dev/fd/2 ]; then ln -s out "$tmp/err"; fi
@@ -87,14 +87,25 @@ _docker_service_logs() {
     rc=0
     : >"$tmp/out"; : >"$tmp/err"
     for a in "${@:3:$#-3}"; do
-      case "$value$a" in
-        --raw|--no-trunc|--no-resolve|--no-task-ids) ;;     # `docker logs` has none of these
+      case "$value$a" in                       # `docker logs` has none of the first four
+        --raw) raw=1 ;;
+        --no-trunc) trunc="" ;;
+        --no-resolve|--no-task-ids) ;;
         --since|--tail|-n) args+=("$a"); value="value of $a: " ;;
         *) args+=("$a"); value="" ;;
       esac
     done
     for c in $(command docker ps -aq --filter "label=com.docker.swarm.service.name=$svc" | tac); do
-      command docker logs ${args[@]+"${args[@]}"} "$c" >>"$tmp/out" 2>>"$tmp/err" || rc=$?
+      : >"$tmp/c.out"; if [ -L "$tmp/err" ]; then ln -sf c.out "$tmp/c.err"; else : >"$tmp/c.err"; fi
+      command docker logs ${args[@]+"${args[@]}"} "$c" >>"$tmp/c.out" 2>>"$tmp/c.err" || rc=$?
+      task=""
+      if [ -z "$raw" ]; then                   # <service>.<slot>.<task id>, the id cut to 12
+        task="$(command docker inspect -f '{{index .Config.Labels "com.docker.swarm.task.name"}}' "$c")"
+        [ -z "$trunc" ] || task="${task%.*}.$(printf '%.12s' "${task##*.}")"
+        task="$task@$(command docker info -f '{{.Name}}')    | "
+      fi
+      awk -v p="$task" '{ print p $0 }' "$tmp/c.out" >>"$tmp/out"
+      [ -L "$tmp/err" ] || awk -v p="$task" '{ print p $0 }' "$tmp/c.err" >>"$tmp/err"
     done
     echo "   note: docker service logs $svc hung; read its containers' logs instead" >>"$tmp/err"
   fi
