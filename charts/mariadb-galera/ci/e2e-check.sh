@@ -574,13 +574,22 @@ if [ -n "$proxy" ]; then
     if [ "$out" = "1" ]; then ok=$((ok+1)); else fail=$((fail+1)); last_err="$out"; fi
     sleep 2
   done
-  docker service scale "${victim}=1" >/dev/null 2>&1
+  docker service scale --detach "${victim}=1" >/dev/null
   if [ "$fail" -gt 2 ]; then
     echo "  $proxy: $fail of $((ok+fail)) queries failed with $victim down — the endpoint did not route around it; the client last said: $last_err"
     proxy_seen
     exit 1
   fi
-  echo "  ${release}: $want peers, all Synced, cross-peer write replicated, endpoint survived losing $victim ($ok/$((ok+fail)) queries OK), which every proxy replica put in maintenance within ${took}s$metrics_ok"
+  # Ask the peer itself: without --detach, `scale` sits out the whole monitor window first.
+  state=""
+  for _ in $(seq 1 90); do
+    c="$(cid_of "$victim")"
+    state="$( [ -n "$c" ] && status_of "$c" 'WSREP_LOCAL_STATE_COMMENT' 2>/dev/null || true)"
+    [ "$state" = Synced ] && break
+    sleep 5
+  done
+  [ "$state" = Synced ] || { echo "  $victim: did not rejoin after the proxy test (state '$state')"; exit 1; }
+  echo "  ${release}: $want peers, all Synced, cross-peer write replicated, endpoint survived losing $victim ($ok/$((ok+fail)) queries OK), which every proxy replica put in maintenance within ${took}s and which rejoined$metrics_ok"
   exit 0
 fi
 

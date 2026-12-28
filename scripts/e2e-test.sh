@@ -35,6 +35,8 @@
 #                        3m / 90s / 1h (default 3m)
 #        E2E_SWARM_INIT  set to 1 to `docker swarm init` if no swarm is active
 #        E2E_CASES       space/comma-separated fixture case names to run (default: all)
+#        E2E_FULL_WINDOW space/comma-separated cases that sit out the chart's whole
+#                        healthcheck.monitor; the others get 30s (default: all sit it out)
 #
 # A chart may mark render-only fixtures (value combinations meant for scripts/test-charts.sh
 # but not deployable in a normal environment — e.g. a GPU reservation that needs special
@@ -57,6 +59,28 @@ TIMEOUT="${E2E_TIMEOUT:-3m}"
 # unset/empty => every fixture runs (the `make e2e` default). CI passes a curated subset
 # per chart (dropping fixtures that need a host plugin or a second DB engine).
 CASES="${E2E_CASES:-}"; CASES="${CASES//,/ }"
+
+# `--wait` returns once every task is healthy AND older than its service's update_config.monitor,
+# 90s to 8m depending on the chart, so most of a fixture's time went by on a stack that was
+# already up. With E2E_FULL_WINDOW set, only the cases it names sit that out; every other one
+# gets SHORT_WINDOW. All that skips is a task that turns healthy and dies later in the window,
+# so one case per chart keeps it on a PR and nightly.yml, which leaves this unset, all of them.
+FULL_WINDOW="${E2E_FULL_WINDOW:-}"; FULL_WINDOW="${FULL_WINDOW//,/ }"
+SHORT_WINDOW=30s
+
+# The value paths of a chart's monitor windows, one per line: every `monitor` directly under a
+# `healthcheck` in its values.yaml (healthcheck.monitor, kibana.healthcheck.monitor).
+monitor_values() {  # $1 values.yaml
+  awk 'match($0, /^ *[A-Za-z0-9_]+:/) {
+    d = 0; s = $0
+    while (substr(s, 1, 2) == "  ") { d++; s = substr(s, 3) }
+    sub(/:.*/, "", s); key[d] = s
+    if (s == "monitor" && d > 0 && key[d-1] == "healthcheck") {
+      p = key[0]; for (i = 1; i <= d; i++) p = p "." key[i]
+      print p
+    }
+  }' "$1"
+}
 
 # Every `docker` call here and in the ci/e2e-*.sh hooks goes through this wrapper. It
 # changes two commands that can fail a run without the chart being at fault:
@@ -189,6 +213,25 @@ for chart in "${charts[@]}"; do
     fi
   done
 
+  # Refuse an E2E_FULL_WINDOW that cannot do what it says: a case that does not run would leave
+  # the chart without one full window, and a chart without the value would not get any faster.
+  monitors=()
+  if [ -n "$FULL_WINDOW" ]; then
+    while IFS= read -r p; do [ -z "$p" ] || monitors+=("$p"); done < <(monitor_values "$dir/values.yaml")
+    if [ "${#monitors[@]}" -eq 0 ]; then
+      echo "ERROR: $chart — E2E_FULL_WINDOW is set, but values.yaml has no healthcheck.monitor to shorten"
+      fail=1
+      continue
+    fi
+    for c in $FULL_WINDOW; do
+      if [ ! -f "$dir/ci/$c-values.yaml" ] || { [ -n "$CASES" ] && [[ " $CASES " != *" $c "* ]]; }; then
+        echo "ERROR: $chart — E2E_FULL_WINDOW names '$c', which is not one of the cases to run"
+        fail=1
+        continue 2
+      fi
+    done
+  fi
+
   matched=0
   for vf in "${fixtures[@]}"; do
     case="$(basename "$vf" -values.yaml)"
@@ -235,6 +278,10 @@ for chart in "${charts[@]}"; do
     # swarmcli's own message distinguishes them, so it is printed either way.
     ok=1
     args=()
+    if [ -n "$FULL_WINDOW" ] && [[ " $FULL_WINDOW " != *" $case "* ]]; then
+      for p in "${monitors[@]}"; do args+=(--set "$p=$SHORT_WINDOW"); done
+      echo "   window: $SHORT_WINDOW (${monitors[*]})"
+    fi
     if [ -x "$dir/ci/e2e-args.sh" ]; then
       if ! extra="$("$dir/ci/e2e-args.sh" "$release" "$dir" "$case")"; then
         echo "   FAIL: args hook"

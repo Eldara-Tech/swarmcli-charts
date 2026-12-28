@@ -118,12 +118,14 @@ jobs:
       # Deploy this chart's curated fixtures to a throwaway single-node swarm, converge,
       # smoke-test, and tear down. E2E_SWARM_INIT=1 initialises the swarm; the chart's
       # ci/e2e-setup.sh provisions its dummy secrets / node labels / co-located backend.
-      # E2E_CASES selects the curated subset (empty => every fixture).
+      # E2E_CASES selects the curated subset (empty => every fixture). E2E_FULL_WINDOW names the
+      # cases that sit out the chart's whole monitor window; nightly.yml does so for all of them.
       - name: Deploy + verify (${{ matrix.chart }})
         run: |
           SWARMCLI="$PWD/.swarmcli-bin/swarmcli" \
           E2E_SWARM_INIT=1 \
           E2E_CASES="${{ matrix.cases }}" \
+          E2E_FULL_WINDOW="${{ matrix.full }}" \
           E2E_TIMEOUT="${{ matrix.timeout }}" \
           scripts/e2e-test.sh "${{ matrix.chart }}"
 
