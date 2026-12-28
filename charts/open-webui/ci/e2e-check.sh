@@ -80,6 +80,14 @@ serving() {
   a="$(cids | sed -n 1p)"; b="$(cids | sed -n 2p)"; b="${b:-$a}"
 }
 serving
+# Down to no container, and back up to one that answers. Detached, because `docker service
+# scale` otherwise sits out healthcheck.monitor (5m) each time, whichever way it scales.
+stop() {
+  docker service scale --detach "$svc=0" >/dev/null || die "could not scale $svc to 0"
+  for _ in $(seq 1 60); do [ -n "$(cids)" ] || return 0; sleep 2; done
+  die "$svc still has a container 2 minutes after it was scaled to 0"
+}
+start() { docker service scale --detach "$svc=1" >/dev/null || die "could not scale $svc back to 1"; serving; }
 echo "  $svc: $want task(s) answer /health"
 signin() { api "$1" -X POST -H 'Content-Type: application/json' -d "{\"email\":\"$EMAIL\",\"password\":\"$PASSWORD\"}" "${@:2}" http://localhost:8080/api/v1/auths/signin; }
 
@@ -157,20 +165,18 @@ if [ "$case" = "default" ]; then
   [ -n "$id" ] || die "the upload returned no file id: $up"
   query() { api "$a" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
     -d "{\"collection_name\":\"file-$id\",\"query\":\"one file store\",\"k\":1}" http://localhost:8080/api/v1/retrieval/query/doc; }
-  docker service scale "$svc=0" >/dev/null || die "could not scale $svc to 0"
+  stop
   docker run --rm -v "$vol":/data:ro -v "$bk":/backup busybox:1.37 tar czf /backup/open-webui.tgz -C /data . \
     || die "the backup's tar failed"
-  docker service scale "$svc=1" >/dev/null || die "could not scale $svc back to 1"
-  serving
+  start
   code="$(api "$a" -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $token" "http://localhost:8080/api/v1/files/$id")"
   [ "$code" = 200 ] || die "deleting the file answered HTTP $code"
   code="$(api "$a" -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "http://localhost:8080/api/v1/files/$id/content")"
   [ "$code" = 404 ] || die "the deleted file still answers HTTP $code"
-  docker service scale "$svc=0" >/dev/null || die "could not scale $svc to 0"
+  stop
   docker run --rm -v "$vol":/data -v "$bk":/backup busybox:1.37 sh -c 'find /data -mindepth 1 -delete && tar xzf /backup/open-webui.tgz -C /data' \
     || die "the restore failed"
-  docker service scale "$svc=1" >/dev/null || die "could not scale $svc back to 1"
-  serving
+  start
   got="$(api "$a" -H "Authorization: Bearer $token" "http://localhost:8080/api/v1/files/$id/content")"
   [ "$got" = "$text" ] || die "after the restore the file reads '$got'"
   got="$(query)"
