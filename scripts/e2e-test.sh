@@ -97,7 +97,7 @@ docker() {
     "service logs") _docker_service_logs "$@" ;;
     "network rm") _docker_network_rm "$@" ;;
     *) command docker "$@" ;;
-  esac
+  esac || return   # so a hook's ERR trap gives the hook's line, not one in here
 }
 
 _docker_service_logs() {

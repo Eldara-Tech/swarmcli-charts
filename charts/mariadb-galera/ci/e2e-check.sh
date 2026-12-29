@@ -30,7 +30,9 @@
 set -Eeuo pipefail
 # A command that fails without printing anything would otherwise end the check with
 # no clue where; -E carries this into functions and command substitutions.
-trap 'echo "  e2e-check.sh:$LINENO: exit $? from: $BASH_COMMAND" >&2' ERR
+# A failed query also shows what its peer was doing ($1 is q's container).
+trap 'echo "  e2e-check.sh:$LINENO: exit $? from: $BASH_COMMAND" >&2
+  [ "${FUNCNAME[0]:-}" != q ] || peer_seen "$(docker inspect --format "{{index .Config.Labels \"com.docker.swarm.service.name\"}}" "$1" 2>/dev/null || true)" >&2' ERR
 
 release="$1"
 case="${3:-}"
@@ -67,6 +69,32 @@ q() {
 
 status_of() {
   q "$1" "SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS WHERE VARIABLE_NAME='$2'"
+}
+
+# What a peer was doing: its tasks, and the end of its newest container's log.
+peer_seen() {  # peer_seen <svc>
+  local c
+  [ -n "$1" ] || { echo "    the queried container is gone"; return 0; }
+  docker service ps --no-trunc --format '    {{.Name}} {{.CurrentState}} {{.Error}}' "$1" 2>&1 | sed -n 1,5p
+  c="$(docker ps -aq -f "label=com.docker.swarm.service.name=$1" | sed -n 1p)"
+  [ -z "$c" ] || docker logs --tail 20 "$c" 2>&1 | sed 's/^/    /'
+}
+
+# Waits until every peer is Synced. The cluster size does not say so: a joiner counts from
+# the start of its state transfer, when it has no socket to query yet, and a donor serves
+# one joiner at a time, so the size seen from one peer is full while another waits (#418).
+all_synced() {  # all_synced <when>
+  local svc c state
+  for svc in $peers; do
+    state=""
+    for _ in $(seq 1 90); do
+      c="$(cid_of "$svc")"
+      state="$( [ -n "$c" ] && status_of "$c" 'WSREP_LOCAL_STATE_COMMENT' 2>/dev/null || true)"
+      [ "$state" = Synced ] && break
+      sleep 2
+    done
+    [ "$state" = Synced ] || { echo "  $1: $svc did not reach Synced (state '$state')"; peer_seen "$svc"; exit 1; }
+  done
 }
 
 first=""
@@ -671,6 +699,7 @@ if [ "$case" = default ]; then
       for v in $volumes; do echo "    $v: $(grastate "$v")"; done
       exit 1
     fi
+    all_synced "$what"
     got="$(q "$cid" "SET SESSION wsrep_sync_wait=1; SELECT COUNT(*) FROM e2e_galera.t WHERE id <= $n")"
     [ "$got" = "$n" ] || { echo "  $what: rows lost: $got of $n"; exit 1; }
     # Each container's own log: `docker service logs` returned nothing at all for
@@ -712,6 +741,7 @@ if [ "$case" = default ]; then
     for v in $volumes; do echo "    $v: $(grastate "$v")"; done
     exit 1
   fi
+  all_synced "after a one-at-a-time stop"
   got="$(q "$cid" "SET SESSION wsrep_sync_wait=1; SELECT COUNT(*) FROM e2e_galera.t WHERE id <= $n")"
   [ "$got" = "$n" ] || { echo "  rows written after peers left were lost: $got of $n"; exit 1; }
 
@@ -774,10 +804,7 @@ if [ "$case" = lifecycle ]; then
     done
     echo "  $2: the cluster did not reach $want members (seen from $svc: '$size')"
     for v in $volumes; do echo "    $v: $(grastate "$v")"; done
-    # What the peer was doing: its tasks, and the end of its newest container's log.
-    docker service ps --no-trunc --format '    {{.Name}} {{.CurrentState}} {{.Error}}' "$svc" 2>&1 | sed -n 1,5p
-    c="$(docker ps -aq -f "label=com.docker.swarm.service.name=$svc" | sed -n 1p)"
-    [ -z "$c" ] || docker logs --tail 20 "$c" 2>&1 | sed 's/^/    /'
+    peer_seen "$svc"
     exit 1
   }
   rows_ok() {  # rows_ok <svc> <ids...>
@@ -911,6 +938,7 @@ if [ "$case" = lifecycle ]; then
   before_containers="$(containers)"
   start_all
   wait_cluster "$first_svc" "after every peer stopped together"
+  all_synced "after every peer stopped together"   # step 4 stops them all again
   elected_since "$before_containers" \
     || { echo "  the cluster re-formed after every peer stopped together, but not through an election"; exit 1; }
   rows_ok "$first_svc" 1 20 30
