@@ -83,7 +83,9 @@ sentinel*)
   diag() {
     local svc
     for svc in $(docker stack services "$release" --format '{{.Name}}'); do
-      echo "  --- $svc (tail 15)"; docker service logs --tail 15 "$svc" 2>&1 | sed 's/^/    /'
+      # Without the lines repeated every second while a peer is down, which hid the failover's own.
+      echo "  --- $svc (last 25)"
+      docker service logs "$svc" 2>&1 | grep -vE 'Failed to resolve hostname|(Connecting|Unable to connect) to MASTER' | tail -25 | sed 's/^/    /' || true
     done
   }
   # Waits up to $1 seconds until every Sentinel knows each other one exactly once.
@@ -203,6 +205,9 @@ sentinel*)
           && [ "$(sen 1 sentinel replicas mymaster 2>/dev/null | grep -c '^name$' || true)" = 0 ]; then fresh=yes; break; fi
     done
     [ "$fresh" = yes ] || bad "the restarted sentinel-1 did not come back naming peer $vic with no replicas known"
+    # It is back at the default 30s, so it could call the election first, and win it knowing no
+    # replica to promote: that aborts, and nobody tries again for 6 minutes. It must only vote.
+    sen_admin 1 sentinel set mymaster down-after-milliseconds 600000 >/dev/null || bad "could not keep sentinel-1 from calling the election"
     docker service scale --detach "${release}_redis-$vic=1" >/dev/null
     m="$(settled 300)" || bad "the cluster did not settle after empty peer $vic returned"
     [ "$m" != "$vic" ] || bad "peer $vic came back empty and is master again"
