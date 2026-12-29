@@ -164,7 +164,8 @@ else
   m=""; missing="$want"
   for _ in $(seq 1 60); do
     m="$(docker run --rm --network monitoring "$CURL_IMAGE" -sSf --max-time 10 "http://${msvc}:${mport}/metrics" 2>&1 || true)"
-    have="$(grep -oE '^rustfs_[a-z0-9_]+' <<<"$m" | sed -E 's/_(bucket|sum|count)$//' | sort -u)"
+    # Nothing to grep before RustFS's first push, about 30s after it starts; ask again then.
+    have="$(grep -oE '^rustfs_[a-z0-9_]+' <<<"$m" | sed -E 's/_(bucket|sum|count)$//' | sort -u || true)"
     missing="$(comm -23 <(printf '%s\n' "$want") <(printf '%s\n' "$have"))"
     [ -z "$missing" ] && break
     sleep 5
