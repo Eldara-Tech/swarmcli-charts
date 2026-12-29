@@ -1,0 +1,32 @@
+name: ragflow
+description: RAGFlow for Docker Swarm — retrieval-augmented generation engine with MySQL, Elasticsearch, S3 storage, kvrocks and NATS, each embedded in the stack or external
+# version is a placeholder — the git tag (ragflow/vX.Y.Z) sets the real version at release.
+version: 0.1.0
+# appVersion is the default image tag for infiniflow/ragflow, which tags releases with the
+# leading v.
+# renovate: image=infiniflow/ragflow
+appVersion: "v1.1.0"
+# Oldest swarmcli whose chart engine renders this chart; verified by
+# scripts/floor-check.sh against a real binary of that version.
+swarmcliVersion: ">= 1.11.0"
+maintainers:
+  - name: Eldara
+    url: https://github.com/Eldara-Tech
+keywords:
+  - ragflow
+  - rag
+  - llm
+  - ai
+  - elasticsearch
+  - mysql
+home: https://github.com/Eldara-Tech/swarmcli-charts
+sources:
+  - https://github.com/infiniflow/ragflow
+  - https://ragflow.io/docs
+# The default render needs no acknowledgment: every embedded backend keeps its data on a
+# node-local named volume, every credential comes from an external Swarm secret, and there is
+# no docker.sock / privileged / host-network / cap_add. Only the opt-in host-path persistence
+# (the backends' embedded.volumePath) introduces a host bind mount, which the security scan
+# flags as host-mount only when configured — acknowledged here:
+annotations:
+  swarmcli-charts/allow: "host-mount"

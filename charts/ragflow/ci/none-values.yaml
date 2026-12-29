@@ -1,0 +1,6 @@
+# exposure none: on exposure.network for an operator's own proxy, no labels, no port. With
+# nodeLabel "" (a single-node swarm) the backends keep their volumes but render no pin.
+exposure:
+  mode: none
+persistence:
+  nodeLabel: ""
