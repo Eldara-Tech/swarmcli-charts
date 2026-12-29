@@ -66,7 +66,7 @@ CASES="${E2E_CASES:-}"; CASES="${CASES//,/ }"
 # gets SHORT_WINDOW. All that skips is a task that turns healthy and dies later in the window,
 # so one case per chart keeps it on a PR and nightly.yml, which leaves this unset, all of them.
 FULL_WINDOW="${E2E_FULL_WINDOW:-}"; FULL_WINDOW="${FULL_WINDOW//,/ }"
-SHORT_WINDOW=30s
+SHORT_WINDOW=5s
 
 # The value paths of a chart's monitor windows, one per line: every `monitor` directly under a
 # `healthcheck` in its values.yaml (healthcheck.monitor, kibana.healthcheck.monitor).
