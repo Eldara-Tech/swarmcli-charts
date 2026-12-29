@@ -204,11 +204,18 @@ fi
 
 if [ "$case" = "metrics" ]; then
   for t in core:harbor_core_ jobservice:harbor_jobservice_ registry:registry_ exporter:harbor_up exporter:harbor_project_total; do
-    svc="${t%%:*}"; want="${t#*:}"
-    body="$(docker run --rm --network monitoring curlimages/curl:latest -fsS --max-time 30 \
-      "http://${release}_${svc}:8001/metrics" 2>&1 || true)"
-    if grep -E "^${want}" <<<"$body" >/dev/null; then
-      echo "  metrics: ${svc} serves ${want}*"
+    svc="${t%%:*}"; want="${t#*:}"; ok=""; start=$SECONDS
+    # Asked for up to a minute: the exporter keeps what it read from the database for 23 s,
+    # also when core had not created the tables yet, and its image's own healthcheck scrapes
+    # it that early.
+    for _ in $(seq 1 20); do
+      body="$(docker run --rm --network monitoring curlimages/curl:latest -fsS --max-time 30 \
+        "http://${release}_${svc}:8001/metrics" 2>&1 || true)"
+      if grep -E "^${want}" <<<"$body" >/dev/null; then ok=1; break; fi
+      sleep 3
+    done
+    if [ -n "$ok" ]; then
+      echo "  metrics: ${svc} serves ${want}* (after $((SECONDS - start))s)"
     else
       bad "${release}_${svc}:8001/metrics has no ${want}* from the monitoring overlay: $(sed -n 1,3p <<<"$body" | tr '\n' ' ')"
     fi
