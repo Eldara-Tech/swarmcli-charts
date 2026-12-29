@@ -97,6 +97,9 @@ all_synced() {  # all_synced <when>
   done
 }
 
+# With proxy.enabled a peer passes its healthcheck while it receives its state, so
+# `--wait` can return before it is Synced.
+all_synced "after the install"
 first=""
 last=""
 for svc in $peers; do
