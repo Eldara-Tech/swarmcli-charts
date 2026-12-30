@@ -438,7 +438,7 @@ if [ "$case" = "oidc" ]; then
   done
   # The whole login, on the console's host through the edge and the login proxy. One sign-in
   # per peer: the callback has to reach the peer that started it, every time.
-  edge_assert_routed "$chost" /rustfs/admin/v3/oidc/providers 200 || die "the sign-on endpoints are not routed on $chost"
+  sso_console_ready "$chost" "$EDGE_TARGET" "$EDGE_NETWORK" || die "the console did not come back on $chost"
   for n in $PEERS; do
     sso_sign_in "$chost" "$EDGE_TARGET" "$EDGE_NETWORK" "$n" || die "a user cannot sign in through the provider"
   done

@@ -2,7 +2,7 @@
 #
 # Single sign-on for the `oidc` cases, against a real Keycloak: sourced by ci/e2e-setup.sh
 # (sso_idp_up) and by ci/e2e-check.sh and ci/e2e-check-distributed.sh (sso_realm_up,
-# sso_sign_in, sso_proxy_log). It defines functions only. Each prints what went wrong and returns non-zero.
+# sso_console_ready, sso_sign_in, sso_proxy_log). It defines functions only. Each prints what went wrong and returns non-zero.
 #
 # A redirect to the provider proves little: RustFS 1.1.0 redirected correctly and then refused
 # every login at the callback (rustfs/rustfs#10808), with this suite green. So the check signs
@@ -79,6 +79,25 @@ sso_realm_up() {
     || { echo "  FAIL: Keycloak did not create the realm e2e:"; sed 's/^/    /' <<<"$out"; return 1; }
 }
 
+# sso_console_ready <console host> <edge target> <network>: wait until the edge serves both the
+# console and the sign-on endpoints, 8 times in a row. selfHeal has just restarted RustFS, and
+# Traefik reads the tasks from Swarm every 15 seconds: until then it has no route to a restarted
+# standalone server, or still sends every fourth request to a peer's old task.
+sso_console_ready() {
+  docker run --rm -i --network "$3" --env HOST="$1" --env EDGE="$2" --entrypoint sh "$SSO_CURL_IMAGE" -s <<'EOS'
+row=0
+for _ in $(seq 1 90); do
+  got=""
+  for path in /rustfs/console/ /rustfs/admin/v3/oidc/providers; do
+    got="$got $(curl -s -o /dev/null -w '%{http_code}' --max-time 5 --connect-to "$HOST:80:$EDGE:80" "http://$HOST$path")"
+  done
+  if [ "$got" = " 200 200" ]; then row=$((row + 1)); [ "$row" -lt 8 ] || exit 0; else row=0; sleep 1; fi
+done
+echo "  FAIL: the edge does not serve the console and the sign-on endpoints on $HOST (last:$got)"
+exit 1
+EOS
+}
+
 # sso_sign_in <console host> <edge target> <network> <n>: sign the user in through the edge,
 # from an empty browser each time, and use what the login returns. <n> names this sign-in's
 # bucket and access key.
@@ -91,7 +110,12 @@ b="http://$HOST"
 api="$b/rustfs/admin/v3"
 req() { curl -sS --max-time 20 --connect-to "$HOST:80:$EDGE:80" "$@"; }
 browser() { req -b /tmp/jar -c /tmp/jar "$@"; }
-message() { sed -n 's/.*<Message>\([^<]*\).*/\1/p' "$1" | sed -n 1p; }
+# RustFS's own message, or, from anything else that answers, the start of what it said.
+message() {
+  m="$(sed -n 's/.*<Message>\([^<]*\).*/\1/p' "$1" | sed -n 1p)"
+  [ -n "$m" ] || m="$(sed -n 1p "$1" | cut -c1-200)"
+  echo "$m"
+}
 
 # The login button: a redirect to Keycloak's form, which is then sent with the password.
 to_idp="$(browser -o /tmp/out -w '%{redirect_url}' "$api/oidc/authorize/default")"
@@ -113,12 +137,12 @@ field() { printf '%b' "$(echo "${got#* }" | tr '#?&' '\n\n\n' | sed -n "s/^$1=//
 ak="$(field accessKey)"; sk="$(field secretKey)"; token="$(field sessionToken)"
 [ -n "$ak" ] && [ -n "$sk" ] && [ -n "$token" ] || fail "the redirect into the console carries no credentials"
 sig=aws:amz:us-east-1:s3
-got="$(req -o /tmp/out -w '%{http_code}' --aws-sigv4 "$sig" --user "$ak:$sk" -H "x-amz-security-token: $token" "$b/")"
+got="$(browser -o /tmp/out -w '%{http_code}' --aws-sigv4 "$sig" --user "$ak:$sk" -H "x-amz-security-token: $token" "$b/")"
 [ "$got" = 200 ] || fail "ListBuckets with the login's credentials answered $got: $(message /tmp/out)"
 
 # An access key the user creates for an application works on its own.
 key="sso-e2e-key-$N"; secret="sso-e2e-secret-$N-0123456789"
-got="$(req -o /tmp/out -w '%{http_code}' --aws-sigv4 "$sig" --user "$ak:$sk" -H "x-amz-security-token: $token" \
+got="$(browser -o /tmp/out -w '%{http_code}' --aws-sigv4 "$sig" --user "$ak:$sk" -H "x-amz-security-token: $token" \
   -H 'Content-Type: application/json' -X PUT --data "{\"accessKey\":\"$key\",\"secretKey\":\"$secret\",\"name\":\"$key\"}" \
   "$api/add-service-accounts")"
 [ "$got" = 200 ] || fail "creating an access key as the signed-in user answered $got: $(head -c 300 /tmp/out)"
@@ -128,7 +152,9 @@ got="$(app -o /tmp/out -w '%{http_code}' -X PUT "$b/sso-e2e-$N")"
 echo "signed in $N" >/tmp/object
 got="$(app -o /tmp/out -w '%{http_code}' -T /tmp/object "$b/sso-e2e-$N/object")"
 [ "$got" = 200 ] || fail "writing an object with the user's access key answered $got: $(message /tmp/out)"
-[ "$(app "$b/sso-e2e-$N/object")" = "signed in $N" ] || fail "the object does not read back with the user's access key"
+got="$(app -o /tmp/out -w '%{http_code}' "$b/sso-e2e-$N/object")"
+[ "$got" = 200 ] && [ "$(cat /tmp/out)" = "signed in $N" ] \
+  || fail "reading the object back with the user's access key answered $got: $(message /tmp/out)"
 echo "  ok: sign-in $N: Keycloak's form, the callback (refused in another browser), ListBuckets with the login's credentials, and an access key the user created"
 EOS
 }

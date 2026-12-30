@@ -300,7 +300,7 @@ if [ "$case" = "oidc" ]; then
   tasks="$(docker service ps -q "$svc" | wc -l | tr -d ' ')"
   [ "$tasks" = 2 ] || die "the server restarted again ($tasks tasks) although it has the provider"
   # The whole login, on the console's host through the edge, and through the login proxy.
-  edge_assert_routed "$chost" /rustfs/admin/v3/oidc/providers 200 || die "the sign-on endpoints are not routed on $chost"
+  sso_console_ready "$chost" "$EDGE_TARGET" "$EDGE_NETWORK" || die "the console did not come back on $chost"
   sso_sign_in "$chost" "$EDGE_TARGET" "$EDGE_NETWORK" 1 || die "a user cannot sign in through the provider"
   sso_proxy_log "${release}_rustfs-login-proxy" || die "the login proxy's log is not what it should be"
 fi
