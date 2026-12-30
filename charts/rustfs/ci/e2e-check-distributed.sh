@@ -28,10 +28,11 @@
 #   * `oidc`: a 404 for the discovery document at start leaves every peer without the
 #     provider, nothing restarts while the 404 lasts, and console.oidc.selfHeal restarts
 #     each peer exactly once after the document appears, one at a time from peer 1, past
-#     its 3-minute hold. Then every peer discovered the stub provider under the chart's
+#     its 3-minute hold. Then every peer discovered the provider under the chart's
 #     default label, the login redirects to its authorization endpoint with the chart's
-#     client id and callback (a spoofed Host cannot move it), and the client secret reached
-#     the server's environment but not `docker inspect`;
+#     client id and callback (a spoofed Host cannot move it), the client secret reached
+#     the server's environment but not `docker inspect`, and a user signs in through the edge
+#     and Keycloak's form, once per peer, each callback reaching the peer that started it;
 #   * the raised open-file limit reached each peer, and its log reaches `docker service logs`;
 #   * `metrics`: the collector serves, on the monitoring overlay, every RustFS metric the
 #     alert rules and the dashboard read, from all four peers; no peer is on that overlay
@@ -103,6 +104,10 @@ diagnose() {
     docker service ps "$(svc "$n")" --no-trunc 2>/dev/null | sed -n '1,4p' | sed 's/^/    /' || true
     docker service logs --tail 15 "$(svc "$n")" 2>&1 | sed 's/^/    /' || true
   done
+  if [ "$case" = "oidc" ]; then
+    docker service ps "$(svc login-proxy)" --no-trunc 2>/dev/null | sed -n '1,4p' | sed 's/^/    /' || true
+    docker service logs --tail 60 "$(svc login-proxy)" 2>&1 | sed 's/^/    /' || true
+  fi
   # nodeProxy logs only the connections that failed, and its peers going down and up.
   if docker service inspect "$(svc node-proxy)" >/dev/null 2>&1; then
     docker service logs --timestamps --tail 40 "$(svc node-proxy)" 2>&1 | sed 's/^/    /' || true
@@ -344,14 +349,17 @@ if [ "$case" = "console-edge" ]; then
 fi
 
 # ── oidc: a 404 at start, then console.oidc.selfHeal, one peer at a time ─────────────
-# ci/e2e-setup.sh starts the stub with a 404 for its discovery document, which RustFS never
-# retries. Every peer must run without the provider, none restart while the 404 lasts, and
-# once the document appears each must restart exactly once: peer 1 no sooner than the
-# loop's 3-minute hold, and each next peer only after the previous one's new task was
-# running. Timestamps are the daemon's clock throughout.
+# ci/e2e-setup.sh starts Keycloak without the release's realm, so with a 404 for its discovery
+# document, which RustFS never retries. Every peer must run without the provider, none
+# restart while the 404 lasts, and once the document appears each must restart exactly once:
+# peer 1 no sooner than the loop's 3-minute hold, and each next peer only after the previous
+# one's new task was running. Timestamps are the daemon's clock throughout.
 task_epoch() { docker inspect --format '{{json .Status.Timestamp}}' "$1" | jq -r 'sub("\\.[0-9]+";"") | fromdateiso8601'; }
 tasks_of() { docker service ps -q "$(svc "$1")" | wc -l | tr -d ' '; }
 if [ "$case" = "oidc" ]; then
+  . "$dir/../../scripts/e2e-edge/traefik-edge.sh"
+  . "$dir/ci/e2e-sso.sh"
+  chost=rustfs-cluster-console.e2e.test
   for n in $PEERS; do
     got="$(cr "http://${alias}-$n:9001/rustfs/admin/v3/oidc/authorize/default" 2>/dev/null || true)"
     grep -F 'provider not discovered: default' <<<"$got" >/dev/null \
@@ -364,9 +372,12 @@ if [ "$case" = "oidc" ]; then
     [ "$(tasks_of "$n")" = 1 ] || die "peer $n was restarted while its provider still answered 404"
   done
   echo "  ok: no peer restarted in 3.5 minutes while the provider answered 404"
-  idp="$(docker ps -q -f label=com.docker.swarm.service.name=rustfs-e2e-idp | sed -n 1p)"
-  served="$(docker exec "$idp" sh -c 'printf "%s" "$DISCOVERY" > /www/realms/e2e/.well-known/openid-configuration && date +%s')" \
-    || die "could not write the stub's discovery document"
+  # The secret the peers mount, which setup keeps from an earlier run: Keycloak's client has
+  # to hold the same one.
+  oidc_secret="$(docker exec "$(cid_of 1)" cat /run/secrets/rustfs-oidc-client-secret 2>/dev/null || true)"
+  [ -n "$oidc_secret" ] || die "peer 1 mounts no (or an empty) /run/secrets/rustfs-oidc-client-secret"
+  served="$(docker exec "$(cid_of 1)" date +%s)"
+  sso_realm_up "$oidc_secret" "http://$chost/rustfs/admin/v3/oidc/callback/default" || die "the realm the peers wait for could not be created"
   healed=""
   for _ in $(seq 1 150); do
     healed=1
@@ -394,21 +405,21 @@ if [ "$case" = "oidc" ]; then
   for n in $PEERS; do
     got="$(cr "http://${alias}-$n:9001/rustfs/admin/v3/oidc/providers" 2>/dev/null || true)"
     grep -F '"provider_id":"default"' <<<"$got" >/dev/null \
-      || die "peer $n did not load the stub provider (providers: ${got:-<empty>}); was it reachable at start?"
+      || die "peer $n did not load the provider (providers: ${got:-<empty>}); was it reachable at start?"
     grep -F '"display_name":"SSO"' <<<"$got" >/dev/null \
       || die "peer $n's provider label is not the chart's default console.oidc.displayName, SSO (providers: $got)"
   done
   echo "  ok: every peer discovered the provider at start, labelled SSO"
   api="http://${alias}-1:9001/rustfs/admin/v3/oidc"
-  auth='http://rustfs-e2e-idp:8080/realms/e2e/protocol/openid-connect/auth?'
-  cb='redirect_uri=https%3A%2F%2Frustfs-cluster-console.e2e.test%2Frustfs%2Fadmin%2Fv3%2Foidc%2Fcallback%2Fdefault'
+  auth="$SSO_ISSUER/protocol/openid-connect/auth?"
+  cb='redirect_uri=http%3A%2F%2Frustfs-cluster-console.e2e.test%2Frustfs%2Fadmin%2Fv3%2Foidc%2Fcallback%2Fdefault'
   for host in "${alias}-1:9001" evil.example; do
     loc="$(cr -o /dev/null -w '%{redirect_url}' -H "Host: $host" -H 'X-Forwarded-Proto: http' "$api/authorize/default" 2>/dev/null || true)"
-    case "$loc" in "$auth"*) ;; *) die "the login (Host: $host) redirected to '${loc:-<nothing>}', not to the stub's authorization endpoint" ;; esac
+    case "$loc" in "$auth"*) ;; *) die "the login (Host: $host) redirected to '${loc:-<nothing>}', not to Keycloak's authorization endpoint" ;; esac
     grep -E '[?&]client_id=rustfs-e2e(&|$)' <<<"$loc" >/dev/null || die "the login does not carry client_id=rustfs-e2e: $loc"
     grep -E "[?&]$cb(&|\$)" <<<"$loc" >/dev/null || die "the login (Host: $host) does not carry the callback on console.ingress.host: $loc"
   done
-  echo "  ok: the login redirects to the stub with client_id rustfs-e2e and the https://rustfs-cluster-console.e2e.test callback, whatever the Host header says"
+  echo "  ok: the login redirects to Keycloak with client_id rustfs-e2e and the http://rustfs-cluster-console.e2e.test callback, whatever the Host header says"
   # Compared against the secret the task mounts, not a known value: setup keeps a secret left
   # over from an earlier run, which would make a check against the default pass vacuously.
   for n in $PEERS; do
@@ -425,6 +436,13 @@ if [ "$case" = "oidc" ]; then
   for n in $PEERS; do
     [ "$(tasks_of "$n")" = 2 ] || die "peer $n restarted again although it has the provider"
   done
+  # The whole login, on the console's host through the edge and the login proxy. One sign-in
+  # per peer: the callback has to reach the peer that started it, every time.
+  sso_console_ready "$chost" "$EDGE_TARGET" "$EDGE_NETWORK" || die "the console did not come back on $chost"
+  for n in $PEERS; do
+    sso_sign_in "$chost" "$EDGE_TARGET" "$EDGE_NETWORK" "$n" || die "a user cannot sign in through the provider"
+  done
+  sso_proxy_log "$(svc login-proxy)" || die "the login proxy's log is not what it should be"
 fi
 
 # ── bind-mount: each drive is its peer's host directory ───────────────────────────────

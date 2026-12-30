@@ -286,10 +286,10 @@ include:
   # and the bootstrap passes again over buckets that now exist; `published` also publishes the
   # console and proves its UI answers; `edge` does the signed round trip path-style through the
   # traefik chart; `console-edge` routes only the console through it and proves the S3 host is
-  # not routed; `oidc` proves single sign-on against a stub provider (discovery, the login
-  # redirect and its callback, the client secret reaching the process), started with a 404
-  # that RustFS never retries, so console.oidc.selfHeal must restart the store once the
-  # provider answers, and not before (about 7 minutes; distributed: peer by peer, about 10).
+  # not routed; `oidc` signs a user in through a real Keycloak and the traefik chart, and uses
+  # the credentials the login returns. Keycloak starts with a 404 that RustFS never retries, so
+  # console.oidc.selfHeal must restart the store once the provider answers, and not before
+  # (about 8 minutes; distributed: peer by peer, about 11).
   # traefik (labels only) and bind-mount are covered by charts.yml and run in a full local
   # `make e2e`. `metrics`
   # scrapes the OpenTelemetry Collector RustFS pushes to from the monitoring overlay, as
@@ -302,8 +302,7 @@ include:
   # set of 4 drives with all 4 peers online, and that an object written through the shared
   # alias reads back through every peer. `distributed-edge` proves from Traefik's access log
   # that the peers' identical routers merged into one service balancing over all four;
-  # `distributed-console-edge` that its sticky cookie keeps a browser on one peer, which
-  # single sign-on needs. distributed-published and distributed-multi-drive are
+  # `distributed-console-edge` that its sticky cookie keeps a browser on one peer. distributed-published and distributed-multi-drive are
   # ci/e2e-render-only (four peers cannot bind one node's port, and every path on one node
   # shares a disk, which RustFS refuses); distributed-traefik, -bind-mount and -unpinned are
   # covered by charts.yml and run in a full local `make e2e`. Each install waits out the 2m

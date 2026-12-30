@@ -12,7 +12,7 @@ dir="$2"
 case="$3"
 c="${case#distributed-}"
 
-if [ "$c" = "edge" ] || [ "$c" = "console-edge" ]; then
+if [ "$c" = "edge" ] || [ "$c" = "console-edge" ] || [ "$c" = "oidc" ]; then
   . "$dir/../../scripts/e2e-edge/traefik-edge.sh"
   edge_down
 fi

@@ -52,6 +52,10 @@ services="$(q '.services | keys | join(" ")')"
 want_services="$(for n in $PEERS; do printf 'rustfs-%s ' "$n"; done)"
 [ "$case" = "metrics" ] && want_services="${want_services}rustfs-distributed-metrics "
 [ -n "$proxy" ] && want_services="${want_services}rustfs-node-proxy "
+if [ "$case" = "oidc" ]; then
+  want_services="${want_services}rustfs-login-proxy "
+  "$(dirname "$0")/render-check-login-proxy.sh" "$rendered" 4 http rustfs-cluster-console.e2e.test || fail=1
+fi
 [ "$services " = "$(echo "$want_services" | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort | tr '\n' ' ')" ] \
   || bad "services are '$services', expected $want_services"
 
@@ -291,7 +295,7 @@ for n in $PEERS; do
       && [ "$(env_ "$n" RUSTFS_IDENTITY_OPENID_CLIENT_ID)" = "rustfs-e2e" ] \
       && [ "$(env_ "$n" RUSTFS_IDENTITY_OPENID_DISPLAY_NAME)" = "SSO" ] \
       && [ "$(for v in SCOPES GROUPS_CLAIM ROLES_CLAIM EMAIL_CLAIM USERNAME_CLAIM; do env_ "$n" "RUSTFS_IDENTITY_OPENID_$v"; done | paste -sd ' ' -)" = "openid,profile,email groups roles email preferred_username" ] \
-      && [ "$(env_ "$n" RUSTFS_BROWSER_REDIRECT_URL)" = "https://rustfs-cluster-console.e2e.test" ] \
+      && [ "$(env_ "$n" RUSTFS_BROWSER_REDIRECT_URL)" = "http://rustfs-cluster-console.e2e.test" ] \
       && [ "$(env_ "$n" RUSTFS_IDENTITY_OPENID_REDIRECT_URI_DYNAMIC)" = "off" ] \
       && [ "$(env_ "$n" RUSTFS_OUTBOUND_ALLOW_ORIGINS)" = "http://rustfs-e2e-idp:8080" ] \
       && [ "$(env_ "$n" RUSTFS_IDENTITY_OPENID_ALLOW_INSECURE_TRANSPORT)" = "true" ] \
@@ -416,6 +420,10 @@ if [ "$case" = "default" ]; then
     && grep -F 'ok=1; for m in 2 3 4 5 6; do' <<<"$(y '.services."rustfs-1".command[0]')" >/dev/null \
     && ! grep -F 'done; for m in' <<<"$(y '.services."rustfs-1".command[0]')" >/dev/null \
     || bad "with cluster.peers=6 the selfHeal loops do not wait for, and defer to, the right peers: $(tr '\n' ' ' <"$tmp.err")"
+  render --set console.enabled=true --set console.oidc.enabled=true --set "console.oidc.configUrl=$kc" \
+    --set console.exposure.mode=traefik --set console.ingress.host=c.example.com \
+    && "$(dirname "$0")/render-check-login-proxy.sh" "$tmp" 4 https c.example.com \
+    || bad "the login proxy of a routed console with TLS is wrong: $(tr '\n' ' ' <"$tmp.err")"
   render "${kco[@]}" --set console.oidc.selfHeal=false \
     && ! grep -F 'kill -TERM 1' "$tmp" >/dev/null \
     || bad "console.oidc.selfHeal=false was refused, or a peer still renders the restart loop: $(tr '\n' ' ' <"$tmp.err")"
