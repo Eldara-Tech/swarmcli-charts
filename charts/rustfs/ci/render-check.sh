@@ -223,7 +223,7 @@ if [ "$case" = "oidc" ]; then
   got="$(for v in SCOPES GROUPS_CLAIM ROLES_CLAIM EMAIL_CLAIM USERNAME_CLAIM; do env_ "RUSTFS_IDENTITY_OPENID_$v"; done | paste -sd ' ' -)"
   [ "$got" = "openid,profile,email groups roles email preferred_username" ] \
     || bad "case $case: the scopes and claims are not console.oidc.*'s defaults (got '$got')"
-  [ "$(env_ RUSTFS_BROWSER_REDIRECT_URL)" = "https://rustfs-console.e2e.test" ] \
+  [ "$(env_ RUSTFS_BROWSER_REDIRECT_URL)" = "http://rustfs-console.e2e.test" ] \
     || bad "case $case: RUSTFS_BROWSER_REDIRECT_URL is not derived from console.ingress (got '$(env_ RUSTFS_BROWSER_REDIRECT_URL)') — the login would fail"
   [ "$(env_ RUSTFS_IDENTITY_OPENID_REDIRECT_URI_DYNAMIC)" = "off" ] \
     || bad "case $case: RUSTFS_IDENTITY_OPENID_REDIRECT_URI_DYNAMIC is not off — without a callback base RustFS would take it from the request's Host header"
@@ -320,8 +320,14 @@ m='.services."rustfs-metrics"'
 services="$(q '.services | keys | join(" ")')"
 obs="RUSTFS_OBS_ENDPOINT RUSTFS_OBS_TRACES_EXPORT_ENABLED RUSTFS_OBS_LOGS_EXPORT_ENABLED RUSTFS_OBS_LOG_STDOUT_ENABLED"
 if [ -n "$proxy" ]; then "$(dirname "$0")/render-check-node-proxy.sh" "$rendered" 1 shaped || fail=1; fi
+login=""
+if [ "$case" = "oidc" ]; then
+  login=1
+  "$(dirname "$0")/render-check-login-proxy.sh" "$rendered" 1 http rustfs-console.e2e.test || fail=1
+fi
 if [ "$case" != "metrics" ]; then
-  [ "$services" = "rustfs${proxy:+ rustfs-node-proxy}" ] || bad "case $case: services are '$services'; metrics and nodeProxy must be opt-in"
+  [ "$services" = "rustfs${login:+ rustfs-login-proxy}${proxy:+ rustfs-node-proxy}" ] \
+    || bad "case $case: services are '$services'; metrics and nodeProxy must be opt-in, and the login proxy is for single sign-on on a routed console"
   [ "$(q '.networks.monitoring')" = "null" ] || bad "case $case: the monitoring overlay is declared although metrics are off"
   for v in $obs; do
     [ "$(env_ "$v")" = "null" ] || bad "case $case: $v is set although metrics are off"
@@ -545,7 +551,8 @@ if [ "$case" = "default" ]; then
   if render "${kco[@]}"; then
     [ "$(envt RUSTFS_BROWSER_REDIRECT_URL)" = "https://c.example.com" ] && [ "$(envt RUSTFS_IDENTITY_OPENID_REDIRECT_URI_DYNAMIC)" = "off" ] \
       && [ "$(envt RUSTFS_OUTBOUND_ALLOW_ORIGINS)" = "null" ] \
-      || bad "oidc with an unrouted console: callback base '$(envt RUSTFS_BROWSER_REDIRECT_URL)', dynamic redirect '$(envt RUSTFS_IDENTITY_OPENID_REDIRECT_URI_DYNAMIC)', allow-list '$(envt RUSTFS_OUTBOUND_ALLOW_ORIGINS)' (allowPrivateIdp is off)"
+      && [ "$(yq -r '.services | keys | join(" ")' "$tmp")" = "rustfs" ] \
+      || bad "oidc with an unrouted console: callback base '$(envt RUSTFS_BROWSER_REDIRECT_URL)', dynamic redirect '$(envt RUSTFS_IDENTITY_OPENID_REDIRECT_URI_DYNAMIC)', allow-list '$(envt RUSTFS_OUTBOUND_ALLOW_ORIGINS)' (allowPrivateIdp is off), services '$(yq -r '.services | keys | join(" ")' "$tmp")' (no login proxy without a route)"
   else
     bad "oidc with an unrouted console and a browserUrl was refused: $(tr '\n' ' ' <"$tmp.err")"
   fi
@@ -553,6 +560,10 @@ if [ "$case" = "default" ]; then
     --set console.ingress.host=c.example.com --set console.ingress.tls=false \
     && [ "$(envt RUSTFS_BROWSER_REDIRECT_URL)" = "http://c.example.com" ] \
     || bad "a traefik-routed console without TLS does not derive the callback base http://c.example.com (got '$(envt RUSTFS_BROWSER_REDIRECT_URL)')"
+  render "${on[@]}" --set console.oidc.configUrl=$kc --set console.exposure.mode=traefik --set console.ingress.host=c.example.com \
+    && [ "$(envt RUSTFS_BROWSER_REDIRECT_URL)" = "https://c.example.com" ] \
+    && "$(dirname "$0")/render-check-login-proxy.sh" "$tmp" 1 https c.example.com \
+    || bad "a traefik-routed console with TLS does not derive the callback base https://c.example.com (got '$(envt RUSTFS_BROWSER_REDIRECT_URL)'), or its login proxy is wrong"
   render "${kco[@]}" --set console.oidc.allowPrivateIdp=true \
     && [ "$(envt RUSTFS_OUTBOUND_ALLOW_ORIGINS)" = "https://kc.example.com" ] \
     || bad "console.oidc.allowPrivateIdp does not allow-list the origin of configUrl (got '$(envt RUSTFS_OUTBOUND_ALLOW_ORIGINS)')"

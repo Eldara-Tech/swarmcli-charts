@@ -650,8 +650,8 @@ services:
 {{- end }}
         - "traefik.http.services.{{ $router }}-console.loadbalancer.server.port={{ $cport }}"
 {{- if $distributed }}
-        # A browser stays on one peer: each peer keeps a single sign-on's state (its PKCE
-        # verifier and nonce) in its own memory, so a callback reaching another peer fails.
+        # A browser stays on one peer. A single sign-on's callback needs that, and gets it from
+        # rustfs-login-proxy.
         - "traefik.http.services.{{ $router }}-console.loadbalancer.sticky.cookie=true"
         - "traefik.http.services.{{ $router }}-console.loadbalancer.sticky.cookie.httponly=true"
 {{- end }}
@@ -844,6 +844,113 @@ services:
 {{- end }}
       restart_policy:
         condition: any
+{{- end }}
+
+{{- if and $oidc $consoleRouted }}
+{{- $loginHost := .Values.console.ingress.host }}
+{{- $loginRouter := printf "%s-login-%s" $router (ternary "https" "http" .Values.console.ingress.tls) }}
+{{- $secure := hasPrefix "https://" $browserUrl }}
+
+  # The single sign-on endpoints, /rustfs/admin/v3/oidc/ on the console's host, and nothing
+  # else: the console and the S3 API go from Traefik straight to RustFS. RustFS 1.1.0 ties a
+  # login to the browser that started it with the cookie rustfs_oidc_state, then strips that
+  # cookie from its own response, so it refuses every callback with "OIDC login was not
+  # started by this browser" (rustfs/rustfs#10808). This proxy sends the cookie as RustFS
+  # builds it, from the state in the redirect to the provider, and only when RustFS sent none.
+  # Drop the service, and its routers, once the chart's RustFS release sends it.
+  rustfs-login-proxy:
+    image: {{ .Values.nodeProxy.image.repository }}:{{ .Values.nodeProxy.image.tag }}
+    networks:
+{{- range $nets }}
+      {{ . }}: {}
+{{- end }}
+    entrypoint:
+      - /bin/sh
+      - -c
+    command:
+      - >-
+        set -eu;
+        printf '%s\n' "$$HAPROXY_CFG" > /tmp/haproxy.cfg;
+        exec haproxy -f /tmp/haproxy.cfg -db
+    environment:
+      HAPROXY_CFG: |
+        global
+          log stdout format raw local0
+        # As in rustfs-node-proxy: follow a task Swarm replaces, and start before it is in DNS.
+        resolvers docker
+          nameserver dns 127.0.0.11:53
+          hold nx 1s
+          hold other 1s
+        defaults
+          mode http
+          log global
+          option dontlognull
+          # The path without its query, which holds the login's one-time code and state.
+          log-format "%ci %b/%s %ST %Ta %HM %HPO"
+          timeout connect 5s
+          # Longer than the 90s Traefik keeps an idle connection for its next request.
+          timeout client 2m
+          timeout server 1m
+          # A new connection to RustFS for each request, never one RustFS is about to close.
+          option http-server-close
+          default-server inter 2s fall 2 rise 2 resolvers docker resolve-prefer ipv4 init-addr none init-state down
+        # What the container healthcheck connects to.
+        frontend health
+          bind :8405
+          monitor-uri /healthz
+        frontend login
+          bind :8080
+          http-request set-var(txn.path) path
+          default_backend rustfs
+        backend rustfs
+          option httpchk GET /health/ready
+          http-check expect status 200
+          http-response set-var(txn.state) res.fhdr(location),field(2,?),param(state) if { var(txn.path) -m beg /rustfs/admin/v3/oidc/authorize/ }
+          http-response add-header Set-Cookie "rustfs_oidc_state=%[var(txn.state)]; Path=/rustfs/admin/v3/oidc/callback/default; Max-Age=300; HttpOnly; SameSite=Lax{{ if $secure }}; Secure{{ end }}" if { var(txn.state),length gt 0 } !{ res.hdr(set-cookie) -m sub rustfs_oidc_state= }
+{{- if $distributed }}
+          # The callback goes to the peer that started the login: each peer keeps a login's
+          # state in its own memory.
+          balance roundrobin
+          cookie rustfs_login_peer insert indirect nocache httponly{{ if $secure }} secure{{ end }}
+{{- range $i := until $peers }}
+          server rustfs-{{ add1 $i }} tasks.{{ $.Release.Name }}_rustfs-{{ add1 $i }}:{{ $cport }} cookie {{ add1 $i }} check port {{ $port }}
+{{- end }}
+{{- else }}
+          server rustfs tasks.{{ .Release.Name }}_rustfs:{{ $cport }} check port {{ $port }}
+{{- end }}
+    healthcheck:
+      # HAProxy is up iff it is listening, as in rustfs-node-proxy.
+      test:
+        - CMD
+        - bash
+        - -c
+        - "exec 3<>/dev/tcp/127.0.0.1/8405"
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      replicas: 1
+      update_config:
+        order: start-first
+      restart_policy:
+        condition: any
+      labels:
+        - "traefik.enable=true"
+        - "traefik.swarm.network={{ .Values.exposure.network }}"
+        - "traefik.constraint-label={{ .Values.traefik.constraintLabel }}"
+        # Longer than the console router's rule, so Traefik prefers it. With TLS there is no
+        # HTTP router here: the console's own redirects every path to HTTPS.
+        - "traefik.http.routers.{{ $loginRouter }}.rule=Host(`{{ $loginHost }}`) && PathPrefix(`/rustfs/admin/v3/oidc/`)"
+{{- if .Values.console.ingress.tls }}
+        - "traefik.http.routers.{{ $loginRouter }}.entrypoints={{ .Values.traefik.entrypoints.https }}"
+        - "traefik.http.routers.{{ $loginRouter }}.tls=true"
+        - "traefik.http.routers.{{ $loginRouter }}.tls.certresolver={{ .Values.traefik.certResolver }}"
+{{- else }}
+        - "traefik.http.routers.{{ $loginRouter }}.entrypoints={{ .Values.traefik.entrypoints.http }}"
+{{- end }}
+        - "traefik.http.routers.{{ $loginRouter }}.service={{ $router }}-login"
+        - "traefik.http.services.{{ $router }}-login.loadbalancer.server.port=8080"
 {{- end }}
 
 secrets:

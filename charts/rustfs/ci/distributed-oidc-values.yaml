@@ -1,9 +1,9 @@
-# Console single sign-on against a stub OpenID provider on rustfs-net: ci/e2e-setup.sh starts
-# it with a 404 for its discovery document, which RustFS never retries, and
-# ci/e2e-check-distributed.sh serves the document later, so console.oidc.selfHeal (on by
-# default) must restart every peer, one at a time. The console is traefik-routed with TLS,
-# so the callback base is derived as https://<console.ingress.host>; labels only, nothing
-# routes through an edge.
+# Console single sign-on against a Keycloak on rustfs-net: ci/e2e-setup.sh starts it without
+# this realm, so with a 404 for its discovery document, which RustFS never retries, and
+# ci/e2e-check-distributed.sh creates the realm later, so console.oidc.selfHeal (on by
+# default) must restart every peer, one at a time. A user then signs in through the traefik
+# chart as a real edge, which routes plain HTTP only, so the callback base is
+# http://<console.ingress.host>; the TLS shape is render-checked.
 mode: distributed
 console:
   enabled: true
@@ -11,12 +11,12 @@ console:
     mode: traefik
   ingress:
     host: rustfs-cluster-console.e2e.test
-    tls: true
+    tls: false
   oidc:
     enabled: true
     configUrl: http://rustfs-e2e-idp:8080/realms/e2e/.well-known/openid-configuration
-    # The stub is on rustfs-net, a private overlay address.
+    # Keycloak is on rustfs-net, a private overlay address.
     allowPrivateIdp: true
-    # The stub serves plain http, which RustFS refuses without this.
+    # Keycloak serves plain http here, which RustFS refuses without this.
     allowInsecureHttp: true
     clientId: rustfs-e2e

@@ -20,11 +20,12 @@
 #     redirect to it, and the signed S3 API it also serves) while the S3 host is not;
 #   * `oidc`: a 404 for the discovery document at start leaves the server without the
 #     provider, nothing restarts while the 404 lasts, and console.oidc.selfHeal restarts it
-#     exactly once, past its 3-minute hold, after the document appears. Then the stub
-#     provider was discovered under the chart's default label, the login redirects to its
+#     exactly once, past its 3-minute hold, after the document appears. Then the provider
+#     was discovered under the chart's default label, the login redirects to its
 #     authorization endpoint with the chart's client id and callback (a spoofed Host cannot
-#     move it), and the client secret reached the server's environment but not `docker
-#     inspect`;
+#     move it), the client secret reached the server's environment but not `docker inspect`,
+#     and a user signs in through the edge and Keycloak's form, and uses the credentials
+#     the login returns and an access key created with them;
 #   * the raised open-file limit reached the process, and its log reaches `docker service
 #     logs` (both are chart settings a render cannot prove the daemon applied);
 #   * `metrics`: the collector serves, on the monitoring overlay, every RustFS metric the
@@ -83,6 +84,10 @@ diagnose() {
   echo "  --- diagnostics ---"
   docker service ps "$svc" --no-trunc 2>/dev/null | sed -n '1,6p' | sed 's/^/    /' || true
   docker service logs --tail 40 "$svc" 2>&1 | sed 's/^/    /' || true
+  if [ "$case" = "oidc" ]; then
+    docker service ps "${svc}-login-proxy" --no-trunc 2>/dev/null | sed -n '1,4p' | sed 's/^/    /' || true
+    docker service logs --tail 40 "${svc}-login-proxy" 2>&1 | sed 's/^/    /' || true
+  fi
 }
 die() { echo "  FAIL: $*"; diagnose; exit 1; }
 
@@ -234,12 +239,15 @@ if [ "$case" = "console-edge" ]; then
 fi
 
 # ── oidc: a 404 at start, then console.oidc.selfHeal ─────────────────────────────────
-# ci/e2e-setup.sh starts the stub with a 404 for its discovery document, which RustFS never
-# retries. The server must run without the provider, stay up while the 404 lasts (RustFS's
-# validation of the provider fails), and restart exactly once after the document appears,
-# no sooner than the loop's 3-minute hold. Timestamps are the daemon's clock throughout.
+# ci/e2e-setup.sh starts Keycloak without the release's realm, so with a 404 for its discovery
+# document, which RustFS never retries. The server must run without the provider, stay up
+# while the 404 lasts (RustFS's validation of the provider fails), and restart exactly once
+# after the document appears, no sooner than the loop's 3-minute hold. Timestamps are the daemon's clock throughout.
 task_epoch() { docker inspect --format '{{json .Status.Timestamp}}' "$1" | jq -r 'sub("\\.[0-9]+";"") | fromdateiso8601'; }
 if [ "$case" = "oidc" ]; then
+  . "$dir/../../scripts/e2e-edge/traefik-edge.sh"
+  . "$dir/ci/e2e-sso.sh"
+  chost=rustfs-console.e2e.test
   api="http://${svc}:9001/rustfs/admin/v3/oidc"
   got="$(c "$api/authorize/default" 2>/dev/null || true)"
   grep -F 'provider not discovered: default' <<<"$got" >/dev/null \
@@ -250,9 +258,12 @@ if [ "$case" = "oidc" ]; then
   tasks="$(docker service ps -q "$svc" | wc -l | tr -d ' ')"
   [ "$tasks" = 1 ] || die "the server was restarted ($tasks tasks) while its provider still answered 404"
   echo "  ok: no restart in 3.5 minutes while the provider answered 404"
-  idp="$(docker ps -q -f label=com.docker.swarm.service.name=rustfs-e2e-idp | sed -n 1p)"
-  served="$(docker exec "$idp" sh -c 'printf "%s" "$DISCOVERY" > /www/realms/e2e/.well-known/openid-configuration && date +%s')" \
-    || die "could not write the stub's discovery document"
+  # Compared against the secret the task mounts, not a known value: setup keeps a secret left
+  # over from an earlier run, and Keycloak's client has to hold the same one.
+  oidc_secret="$(docker exec "$cid" cat /run/secrets/rustfs-oidc-client-secret 2>/dev/null || true)"
+  [ -n "$oidc_secret" ] || die "the task mounts no (or an empty) /run/secrets/rustfs-oidc-client-secret"
+  served="$(docker exec "$cid" date +%s)"
+  sso_realm_up "$oidc_secret" "http://$chost/rustfs/admin/v3/oidc/callback/default" || die "the realm RustFS waits for could not be created"
   for _ in $(seq 1 120); do
     tasks="$(docker service ps -q "$svc" | wc -l | tr -d ' ')"
     got="$(code "$api/authorize/default")"
@@ -267,23 +278,19 @@ if [ "$case" = "oidc" ]; then
   cid="$(docker ps -q -f "label=com.docker.swarm.service.name=$svc" | sed -n 1p)"
   got="$(c "$api/providers" 2>/dev/null || true)"
   grep -F '"provider_id":"default"' <<<"$got" >/dev/null \
-    || die "the stub provider was not loaded (providers: ${got:-<empty>}); was it reachable at start?"
+    || die "the provider was not loaded (providers: ${got:-<empty>}); was it reachable at start?"
   grep -F '"display_name":"SSO"' <<<"$got" >/dev/null \
     || die "the provider's label is not the chart's default console.oidc.displayName, SSO (providers: $got)"
   echo "  ok: the provider was discovered at start, labelled SSO"
-  auth='http://rustfs-e2e-idp:8080/realms/e2e/protocol/openid-connect/auth?'
-  cb='redirect_uri=https%3A%2F%2Frustfs-console.e2e.test%2Frustfs%2Fadmin%2Fv3%2Foidc%2Fcallback%2Fdefault'
+  auth="$SSO_ISSUER/protocol/openid-connect/auth?"
+  cb='redirect_uri=http%3A%2F%2Frustfs-console.e2e.test%2Frustfs%2Fadmin%2Fv3%2Foidc%2Fcallback%2Fdefault'
   for host in "${svc}:9001" evil.example; do
     loc="$(c -o /dev/null -w '%{redirect_url}' -H "Host: $host" -H 'X-Forwarded-Proto: http' "$api/authorize/default" 2>/dev/null || true)"
-    case "$loc" in "$auth"*) ;; *) die "the login (Host: $host) redirected to '${loc:-<nothing>}', not to the stub's authorization endpoint" ;; esac
+    case "$loc" in "$auth"*) ;; *) die "the login (Host: $host) redirected to '${loc:-<nothing>}', not to Keycloak's authorization endpoint" ;; esac
     grep -E '[?&]client_id=rustfs-e2e(&|$)' <<<"$loc" >/dev/null || die "the login does not carry client_id=rustfs-e2e: $loc"
     grep -E "[?&]$cb(&|\$)" <<<"$loc" >/dev/null || die "the login (Host: $host) does not carry the callback on console.ingress.host: $loc"
   done
-  echo "  ok: the login redirects to the stub with client_id rustfs-e2e and the https://rustfs-console.e2e.test callback, whatever the Host header says"
-  # Compared against the secret the task mounts, not a known value: setup keeps a secret left
-  # over from an earlier run, which would make a check against the default pass vacuously.
-  oidc_secret="$(docker exec "$cid" cat /run/secrets/rustfs-oidc-client-secret 2>/dev/null || true)"
-  [ -n "$oidc_secret" ] || die "the task mounts no (or an empty) /run/secrets/rustfs-oidc-client-secret"
+  echo "  ok: the login redirects to Keycloak with client_id rustfs-e2e and the http://rustfs-console.e2e.test callback, whatever the Host header says"
   docker exec "$cid" sh -c 'tr "\0" "\n" < /proc/1/environ | grep -Fx "RUSTFS_IDENTITY_OPENID_CLIENT_SECRET=$(cat /run/secrets/rustfs-oidc-client-secret)" >/dev/null' \
     || die "the OIDC client secret did not reach the server's environment"
   if { docker service inspect "$svc"; docker inspect "$cid"; } | grep -F -- "$oidc_secret" >/dev/null; then
@@ -292,6 +299,10 @@ if [ "$case" = "oidc" ]; then
   echo "  ok: the client secret is in the server's environment and not in docker inspect of the service or task"
   tasks="$(docker service ps -q "$svc" | wc -l | tr -d ' ')"
   [ "$tasks" = 2 ] || die "the server restarted again ($tasks tasks) although it has the provider"
+  # The whole login, on the console's host through the edge, and through the login proxy.
+  edge_assert_routed "$chost" /rustfs/admin/v3/oidc/providers 200 || die "the sign-on endpoints are not routed on $chost"
+  sso_sign_in "$chost" "$EDGE_TARGET" "$EDGE_NETWORK" 1 || die "a user cannot sign in through the provider"
+  sso_proxy_log "${release}_rustfs-login-proxy" || die "the login proxy's log is not what it should be"
 fi
 
 # ── restart: data persists, bootstrap is idempotent ───────────────────────────────────

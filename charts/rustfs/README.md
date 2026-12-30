@@ -292,8 +292,7 @@ surface, but it does add a public endpoint for your root credentials, and the co
 keeps them in the browser's local storage. Leave it off where you do not use it.
 
 In distributed mode `console.enabled` runs the console on every peer. Routed through
-Traefik, it carries a **sticky cookie**, so a browser stays on one peer: each peer keeps a
-single sign-on login's state in its own memory.
+Traefik, it carries a **sticky cookie**, so a browser stays on one peer.
 
 ### GitLab Runner cache
 
@@ -394,6 +393,21 @@ instead of steps 5–7: token claim name `groups`, **Full group path** off, **Ad
 token** on, and no `extraEnv`. With the full path on, the claim reads `/readwrite`,
 which names no policy, and a user in any group that is not a policy is refused.
 
+- **The login proxy.** RustFS 1.1.0 ties a login to the browser that started it with a <!-- appversion-pin: drop rustfs-login-proxy once a release has rustfs/rustfs#10670 -->
+  cookie, then strips that cookie from its own response, so it refuses every login with
+  `OIDC login was not started by this browser`
+  ([rustfs/rustfs#10808](https://github.com/rustfs/rustfs/issues/10808)). While the console
+  is traefik-routed the chart adds `<release>_rustfs-login-proxy`, an HAProxy of
+  `nodeProxy.image` that sends the cookie. Traefik routes only
+  `/rustfs/admin/v3/oidc/` on the console's host to it; the console and the S3 API do not
+  pass through it. It goes away once the chart's RustFS release sends the cookie itself.
+  **On a console that is not traefik-routed, single sign-on does not work until then**; the
+  key-pair login does.
+- **Access keys from before RustFS 1.1.0.** RustFS 1.1.0 (chart 0.5.0) refuses, with a 403, <!-- appversion-ok -->
+  an access key that a user signed in through the provider created on an earlier version, when
+  that user's rights came from the groups claim. Keys created with the root key pair are not
+  affected. Delete such a key and create it again, with the same access key and secret key if
+  its clients should stay as they are.
 - **The callback.** RustFS builds it from `console.oidc.browserUrl`, which the chart
   derives as `https://<console.ingress.host>` while the console is traefik-routed
   (`http://` with `console.ingress.tls: false`); set it yourself otherwise (e.g.
@@ -463,11 +477,10 @@ which names no policy, and a user in any group that is not a policy is refused.
   on or a user who is also in a group that is not a policy.
 
 **In distributed mode** every peer is a client of the provider, with the same client id,
-secret and callback. **Route the console through Traefik**, whose sticky cookie keeps a
-browser on the peer that started its login: RustFS keeps the login's PKCE verifier and
+secret and callback. **Route the console through Traefik**: the login proxy sends
+the callback to the peer that started the login. RustFS keeps the login's PKCE verifier and
 nonce in that peer's memory, so a callback reaching another peer fails with an
-invalid-state error. A published console keeps a browser on one node's peer by itself; the
-`rustfs-net` alias does not.
+invalid-state error.
 
 ## Security
 
